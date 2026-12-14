@@ -72,7 +72,7 @@ class Container:
 def build(settings: Settings, language_model: tuple[LanguageModel, str] | None = None) -> Container:
     """Wire everything from settings; `language_model` (model, name) replaces the configured one (tests)."""
     database = Database(settings.database_url)
-    database.open()
+    database.open(wait=False)
     store = PostgresStore(database)
     graph = AgeGraphIndex(database, store)
     queue = PostgresJobQueue(database)

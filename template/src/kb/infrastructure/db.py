@@ -5,7 +5,7 @@ from contextlib import contextmanager
 
 from psycopg import Connection
 from psycopg.rows import TupleRow
-from psycopg_pool import ConnectionPool
+from psycopg_pool import ConnectionPool, PoolTimeout
 
 GRAPH = "knowledge"
 
@@ -22,8 +22,10 @@ class Database:
             url, min_size=min_size, max_size=max_size, configure=_configure, open=False, kwargs={"autocommit": False}
         )
 
-    def open(self) -> None:
-        self._pool.open(wait=True, timeout=30)
+    def open(self, *, wait: bool = True) -> None:
+        """Open the pool. Long-running processes pass wait=False: they start without the database (liveness
+        stays green, readiness reports it) and connect as soon as it is reachable."""
+        self._pool.open(wait=wait, timeout=30)
 
     def close(self) -> None:
         self._pool.close()
@@ -34,9 +36,13 @@ class Database:
         with self._pool.connection() as connection, connection.transaction():
             yield connection
 
-    def ping(self) -> bool:
-        with self.transaction() as connection:
-            return connection.execute("SELECT 1").fetchone() == (1,)
+    def ping(self, timeout: float = 2.0) -> bool:
+        """Readiness: True when a connection answers within `timeout` seconds."""
+        try:
+            with self._pool.connection(timeout=timeout) as connection:
+                return connection.execute("SELECT 1").fetchone() == (1,)
+        except PoolTimeout:
+            return False
 
 
 def vector_literal(vector: Sequence[float]) -> str:
