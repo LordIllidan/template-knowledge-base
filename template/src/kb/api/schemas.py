@@ -1,0 +1,154 @@
+"""Request and response bodies of the HTTP API (the contract in docs/api/openapi.json)."""
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from kb.domain.model import Answer, EntityView, RelationView, SearchHit, Subgraph
+from kb.domain.ontology import Ontology, local_name
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SearchRequest(_Body):
+    query: str = Field(min_length=1, max_length=2000)
+    k: int = Field(default=10, ge=1, le=50)
+
+
+class ExpandRequest(_Body):
+    query: str = Field(default="", max_length=2000)
+    entity_ids: list[int] = Field(default_factory=list, max_length=20)
+    hops: int = Field(default=2, ge=1, le=3)
+    relations: list[str] = Field(default_factory=list, description="Relation IRIs to follow (empty = all)")
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class AnswerRequest(_Body):
+    question: str = Field(min_length=1, max_length=2000)
+
+
+class Hit(BaseModel):
+    chunk_id: int
+    document_uri: str
+    title: str
+    heading: str
+    content: str
+    score: float
+    channels: list[str]
+
+    @classmethod
+    def of(cls, hit: SearchHit) -> "Hit":
+        return cls(
+            chunk_id=hit.chunk_id,
+            document_uri=hit.document_uri,
+            title=hit.title,
+            heading=hit.heading,
+            content=hit.content,
+            score=hit.score,
+            channels=list(hit.channels),
+        )
+
+
+class Entity(BaseModel):
+    id: int
+    name: str
+    class_iri: str
+    concept_iri: str | None
+
+    @classmethod
+    def of(cls, entity: EntityView) -> "Entity":
+        return cls(id=entity.id, name=entity.name, class_iri=entity.class_iri, concept_iri=entity.concept_iri)
+
+
+class Relation(BaseModel):
+    id: int
+    relation_iri: str
+    subject_id: int
+    object_id: int
+    evidence_chunk_ids: list[int]
+
+    @classmethod
+    def of(cls, relation: RelationView) -> "Relation":
+        return cls(
+            id=relation.id,
+            relation_iri=relation.relation_iri,
+            subject_id=relation.subject_id,
+            object_id=relation.object_id,
+            evidence_chunk_ids=list(relation.evidence_chunk_ids),
+        )
+
+
+class SubgraphResponse(BaseModel):
+    seeds: list[Entity]
+    entities: list[Entity]
+    relations: list[Relation]
+    evidence: list[Hit]
+
+    @classmethod
+    def of(cls, graph: Subgraph) -> "SubgraphResponse":
+        return cls(
+            seeds=[Entity.of(e) for e in graph.seeds],
+            entities=[Entity.of(e) for e in graph.entities],
+            relations=[Relation.of(r) for r in graph.relations],
+            evidence=[Hit.of(h) for h in graph.evidence],
+        )
+
+
+class AnswerResponse(BaseModel):
+    answer: str
+    grounded: bool
+    citations: list[Hit]
+
+    @classmethod
+    def of(cls, answer: Answer) -> "AnswerResponse":
+        return cls(answer=answer.text, grounded=answer.grounded, citations=[Hit.of(h) for h in answer.citations])
+
+
+class OntologyItem(BaseModel):
+    iri: str
+    name: str
+    label_pl: str
+    label_en: str
+    definition: str
+
+
+class OntologyRelationItem(OntologyItem):
+    domain: str
+    range: str
+
+
+class OntologyResponse(BaseModel):
+    classes: list[OntologyItem]
+    relations: list[OntologyRelationItem]
+
+    @classmethod
+    def of(cls, ontology: Ontology) -> "OntologyResponse":
+        return cls(
+            classes=[
+                OntologyItem(
+                    iri=c.iri,
+                    name=local_name(c.iri),
+                    label_pl=c.labels.get("pl", ""),
+                    label_en=c.labels.get("en", ""),
+                    definition=c.definition,
+                )
+                for c in ontology.classes.values()
+            ],
+            relations=[
+                OntologyRelationItem(
+                    iri=r.iri,
+                    name=local_name(r.iri),
+                    label_pl=r.labels.get("pl", ""),
+                    label_en=r.labels.get("en", ""),
+                    definition=r.definition,
+                    domain=r.domain,
+                    range=r.range,
+                )
+                for r in ontology.relations.values()
+            ],
+        )
+
+
+class SyncAccepted(BaseModel):
+    source_id: str
+    status: str = "queued"

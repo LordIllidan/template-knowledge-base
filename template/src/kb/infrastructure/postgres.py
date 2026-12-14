@@ -1,0 +1,413 @@
+"""PostgreSQL implementation of the document store, knowledge store and search index (one schema, one
+transaction per call). Every query that returns content filters by document ACL and skips deleted documents."""
+
+import json
+from collections.abc import Mapping, Sequence
+
+from psycopg import Connection, sql
+from psycopg.rows import TupleRow
+
+from kb.application.ports import ChunkText, EmbeddingSpace, StoredChunk
+from kb.domain.model import EntityView, ParsedDocument, Principal, Rejection, RelationView, SearchHit
+from kb.domain.text import TextChunk, normalize_label
+from kb.infrastructure.db import Database, vector_literal
+
+
+def _one(row: tuple[object, ...] | None) -> tuple[object, ...]:
+    if row is None:
+        raise LookupError("statement returned no row")
+    return row
+
+
+VISIBLE = sql.SQL("d.deleted_at IS NULL AND (d.acl = '{}' OR d.acl && %(groups)s::text[])")
+SIMILAR_NAME = 0.45
+
+
+class PostgresStore:
+    def __init__(self, database: Database) -> None:
+        self._db = database
+        self._spaces: dict[str, int] = {}
+
+    # --- embedding spaces ------------------------------------------------------------------------------
+
+    def _space_id(self, connection: Connection[TupleRow], space: EmbeddingSpace) -> int:
+        if space.name in self._spaces:
+            return self._spaces[space.name]
+        row = connection.execute(
+            "SELECT id, model, dimensions FROM embedding_space WHERE name = %s", (space.name,)
+        ).fetchone()
+        if row is None:
+            row = connection.execute(
+                "INSERT INTO embedding_space (name, model, dimensions) VALUES (%s, %s, %s) "
+                "ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name RETURNING id, model, dimensions",
+                (space.name, space.model, space.dimensions),
+            ).fetchone()
+        stored = _one(row)
+        space_id, model, dimensions = int(str(stored[0])), str(stored[1]), int(str(stored[2]))
+        if (model, dimensions) != (space.model, space.dimensions):
+            raise ValueError(
+                f"embedding space {space.name} holds {model}/{dimensions}, not {space.model}/{space.dimensions}: "
+                "use a new EMBEDDING_SPACE name for a new model"
+            )
+        for table in ("chunk_embedding", "entity_embedding"):
+            connection.execute(
+                sql.SQL(
+                    "CREATE INDEX IF NOT EXISTS {index} ON {table} "
+                    "USING hnsw ((embedding::halfvec({dims})) halfvec_cosine_ops) WHERE space_id = {space}"
+                ).format(
+                    index=sql.Identifier(f"{table}_hnsw_{space_id}"),
+                    table=sql.Identifier(table),
+                    dims=sql.Literal(space.dimensions),
+                    space=sql.Literal(space_id),
+                )
+            )
+        self._spaces[space.name] = space_id
+        return space_id
+
+    def _store_vectors(
+        self, table: str, key: str, space: EmbeddingSpace, vectors: Mapping[int, Sequence[float]]
+    ) -> None:
+        if not vectors:
+            return
+        with self._db.transaction() as connection:
+            space_id = self._space_id(connection, space)
+            statement = sql.SQL(
+                "INSERT INTO {table} ({key}, space_id, embedding) VALUES (%s, %s, %s::halfvec) "
+                "ON CONFLICT ({key}, space_id) DO UPDATE SET embedding = EXCLUDED.embedding"
+            ).format(table=sql.Identifier(table), key=sql.Identifier(key))
+            with connection.cursor() as cursor:
+                cursor.executemany(statement, [(item, space_id, vector_literal(v)) for item, v in vectors.items()])
+
+    # --- DocumentStore -----------------------------------------------------------------------------------
+
+    def ensure_source(self, source_id: str, connector: str) -> None:
+        with self._db.transaction() as connection:
+            connection.execute(
+                "INSERT INTO source (id, connector) VALUES (%s, %s) "
+                "ON CONFLICT (id) DO UPDATE SET connector = EXCLUDED.connector",
+                (source_id, connector),
+            )
+
+    def document_hash(self, source_id: str, uri: str) -> str | None:
+        with self._db.transaction() as connection:
+            row = connection.execute(
+                "SELECT content_hash FROM document WHERE source_id = %s AND uri = %s AND deleted_at IS NULL",
+                (source_id, uri),
+            ).fetchone()
+        return str(row[0]) if row else None
+
+    def save_document(self, source_id: str, document: ParsedDocument) -> int:
+        with self._db.transaction() as connection:
+            row = connection.execute(
+                "INSERT INTO document (source_id, uri, title, acl, metadata) VALUES (%s, %s, %s, %s, %s) "
+                "ON CONFLICT (source_id, uri) DO UPDATE SET title = EXCLUDED.title, acl = EXCLUDED.acl, "
+                "metadata = EXCLUDED.metadata, deleted_at = NULL, updated_at = now(), version = document.version + 1 "
+                "RETURNING id",
+                (source_id, document.uri, document.title, list(document.acl), json.dumps(dict(document.metadata))),
+            ).fetchone()
+        return int(str(_one(row)[0]))
+
+    def chunks_of(self, document_id: int) -> list[StoredChunk]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT id, ordinal, content_hash FROM chunk WHERE document_id = %s ORDER BY ordinal", (document_id,)
+            ).fetchall()
+        return [StoredChunk(int(r[0]), int(r[1]), str(r[2])) for r in rows]
+
+    def apply_chunk_changes(
+        self,
+        document_id: int,
+        keep: Mapping[int, int],
+        insert: Sequence[TextChunk],
+        delete: Sequence[int],
+        content_hash: str,
+    ) -> list[int]:
+        with self._db.transaction() as connection:
+            if delete:
+                connection.execute(
+                    "DELETE FROM chunk WHERE document_id = %s AND id = ANY(%s)", (document_id, list(delete))
+                )
+            with connection.cursor() as cursor:
+                cursor.executemany(
+                    "UPDATE chunk SET ordinal = %s WHERE id = %s AND document_id = %s",
+                    [(ordinal, chunk_id, document_id) for chunk_id, ordinal in keep.items()],
+                )
+            new_ids: list[int] = []
+            for chunk in insert:
+                row = connection.execute(
+                    "INSERT INTO chunk (document_id, ordinal, heading, content, content_hash) "
+                    "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+                    (document_id, chunk.ordinal, chunk.heading, chunk.content, chunk.content_hash),
+                ).fetchone()
+                new_ids.append(int(str(_one(row)[0])))
+            connection.execute("UPDATE document SET content_hash = %s WHERE id = %s", (content_hash, document_id))
+        return new_ids
+
+    def delete_missing_documents(self, source_id: str, seen_uris: set[str]) -> int:
+        """Tombstone documents the source no longer lists; their chunks (and so their evidence) go now."""
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "UPDATE document SET deleted_at = now(), content_hash = '' "
+                "WHERE source_id = %s AND deleted_at IS NULL AND NOT (uri = ANY(%s)) RETURNING id",
+                (source_id, sorted(seen_uris)),
+            ).fetchall()
+            ids = [int(r[0]) for r in rows]
+            if ids:
+                connection.execute("DELETE FROM chunk WHERE document_id = ANY(%s)", (ids,))
+        return len(ids)
+
+    def chunk_texts(self, chunk_ids: Sequence[int]) -> list[ChunkText]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT c.id, d.uri, c.heading, c.content FROM chunk c JOIN document d ON d.id = c.document_id "
+                "WHERE c.id = ANY(%s) AND d.deleted_at IS NULL",
+                (list(chunk_ids),),
+            ).fetchall()
+        return [ChunkText(int(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in rows]
+
+    def store_chunk_embeddings(self, space: EmbeddingSpace, vectors: Mapping[int, Sequence[float]]) -> None:
+        self._store_vectors("chunk_embedding", "chunk_id", space, vectors)
+
+    def chunks_without_embedding(self, space: EmbeddingSpace, limit: int) -> list[ChunkText]:
+        with self._db.transaction() as connection:
+            space_id = self._space_id(connection, space)
+            rows = connection.execute(
+                "SELECT c.id, d.uri, c.heading, c.content FROM chunk c JOIN document d ON d.id = c.document_id "
+                "WHERE d.deleted_at IS NULL AND NOT EXISTS "
+                "(SELECT 1 FROM chunk_embedding e WHERE e.chunk_id = c.id AND e.space_id = %s) ORDER BY c.id LIMIT %s",
+                (space_id, limit),
+            ).fetchall()
+        return [ChunkText(int(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in rows]
+
+    def chunks_not_extracted(self, extractor: str, limit: int) -> list[tuple[int, str]]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT c.id, d.source_id FROM chunk c JOIN document d ON d.id = c.document_id "
+                "WHERE d.deleted_at IS NULL AND NOT EXISTS "
+                "(SELECT 1 FROM extraction_run r WHERE r.chunk_id = c.id AND r.extractor = %s) ORDER BY c.id LIMIT %s",
+                (extractor, limit),
+            ).fetchall()
+        return [(int(r[0]), str(r[1])) for r in rows]
+
+    # --- KnowledgeStore ------------------------------------------------------------------------------------
+
+    def is_extracted(self, chunk_id: int, extractor: str) -> bool:
+        with self._db.transaction() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM extraction_run WHERE chunk_id = %s AND extractor = %s", (chunk_id, extractor)
+            ).fetchone()
+        return row is not None
+
+    def resolve_entity(self, name: str, class_iri: str, concept_iri: str | None) -> tuple[int, bool]:
+        normalized = normalize_label(name)
+        with self._db.transaction() as connection:
+            if concept_iri:
+                row = connection.execute(
+                    "SELECT id FROM entity WHERE class_iri = %s AND concept_iri = %s", (class_iri, concept_iri)
+                ).fetchone()
+                if row:
+                    return int(row[0]), False
+            row = connection.execute(
+                "INSERT INTO entity (class_iri, name, normalized, concept_iri) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (class_iri, normalized) DO NOTHING RETURNING id",
+                (class_iri, name, normalized, concept_iri),
+            ).fetchone()
+            if row:
+                return int(row[0]), True
+            existing = connection.execute(
+                "SELECT id FROM entity WHERE class_iri = %s AND normalized = %s", (class_iri, normalized)
+            ).fetchone()
+        return int(str(_one(existing)[0])), False
+
+    def upsert_relation(self, relation_iri: str, subject_id: int, object_id: int) -> int:
+        with self._db.transaction() as connection:
+            row = connection.execute(
+                "INSERT INTO relation (relation_iri, subject_id, object_id) VALUES (%s, %s, %s) "
+                "ON CONFLICT (relation_iri, subject_id, object_id) DO UPDATE SET relation_iri = EXCLUDED.relation_iri "
+                "RETURNING id",
+                (relation_iri, subject_id, object_id),
+            ).fetchone()
+        return int(str(_one(row)[0]))
+
+    def add_evidence(
+        self, chunk_id: int, extractor: str, entity_ids: Sequence[int], relation_ids: Sequence[int]
+    ) -> None:
+        with self._db.transaction() as connection, connection.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO evidence (chunk_id, extractor, entity_id) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                [(chunk_id, extractor, entity_id) for entity_id in entity_ids],
+            )
+            cursor.executemany(
+                "INSERT INTO evidence (chunk_id, extractor, relation_id) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                [(chunk_id, extractor, relation_id) for relation_id in relation_ids],
+            )
+            cursor.execute(
+                "INSERT INTO extraction_run (chunk_id, extractor) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                (chunk_id, extractor),
+            )
+
+    def save_rejections(self, chunk_id: int, extractor: str, rejections: Sequence[Rejection]) -> None:
+        if not rejections:
+            return
+        with self._db.transaction() as connection, connection.cursor() as cursor:
+            cursor.executemany(
+                "INSERT INTO rejected_fact (chunk_id, extractor, item, reason) VALUES (%s, %s, %s, %s)",
+                [(chunk_id, extractor, r.item, r.reason) for r in rejections],
+            )
+
+    def prune_orphans(self) -> tuple[list[int], list[int]]:
+        with self._db.transaction() as connection:
+            relations = connection.execute(
+                "DELETE FROM relation r WHERE NOT EXISTS "
+                "(SELECT 1 FROM evidence e WHERE e.relation_id = r.id) RETURNING id"
+            ).fetchall()
+            entities = connection.execute(
+                "DELETE FROM entity n WHERE NOT EXISTS (SELECT 1 FROM evidence e WHERE e.entity_id = n.id) "
+                "AND NOT EXISTS (SELECT 1 FROM relation r WHERE r.subject_id = n.id OR r.object_id = n.id) RETURNING id"
+            ).fetchall()
+        return [int(r[0]) for r in relations], [int(r[0]) for r in entities]
+
+    def relation_endpoints(self, relation_ids: Sequence[int]) -> list[RelationView]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT id, relation_iri, subject_id, object_id FROM relation WHERE id = ANY(%s) ORDER BY id",
+                (list(relation_ids),),
+            ).fetchall()
+        return [RelationView(int(r[0]), str(r[1]), int(r[2]), int(r[3])) for r in rows]
+
+    def all_relations(self) -> list[RelationView]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT id, relation_iri, subject_id, object_id FROM relation ORDER BY id"
+            ).fetchall()
+        return [RelationView(int(r[0]), str(r[1]), int(r[2]), int(r[3])) for r in rows]
+
+    def all_entity_ids(self) -> list[int]:
+        with self._db.transaction() as connection:
+            return [int(r[0]) for r in connection.execute("SELECT id FROM entity ORDER BY id").fetchall()]
+
+    def store_entity_embeddings(self, space: EmbeddingSpace, vectors: Mapping[int, Sequence[float]]) -> None:
+        self._store_vectors("entity_embedding", "entity_id", space, vectors)
+
+    def entities(self, entity_ids: Sequence[int]) -> list[EntityView]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT id, name, class_iri, concept_iri FROM entity WHERE id = ANY(%s)", (list(entity_ids),)
+            ).fetchall()
+        by_id = {int(r[0]): EntityView(int(r[0]), str(r[1]), str(r[2]), r[3]) for r in rows}
+        return [by_id[i] for i in dict.fromkeys(entity_ids) if i in by_id]
+
+    def entities_by_label(self, label: str, limit: int) -> list[EntityView]:
+        normalized = normalize_label(label)
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT id, name, class_iri, concept_iri FROM entity "
+                "WHERE normalized = %(q)s OR word_similarity(normalized, %(q)s) >= %(min)s "
+                "ORDER BY normalized = %(q)s DESC, word_similarity(normalized, %(q)s) DESC, id LIMIT %(limit)s",
+                {"q": normalized, "min": SIMILAR_NAME, "limit": limit},
+            ).fetchall()
+        return [EntityView(int(r[0]), str(r[1]), str(r[2]), r[3]) for r in rows]
+
+    def facts(self) -> tuple[list[EntityView], list[RelationView]]:
+        """Every entity and relation (for SHACL validation of the whole graph)."""
+        with self._db.transaction() as connection:
+            entities = connection.execute("SELECT id, name, class_iri, concept_iri FROM entity ORDER BY id").fetchall()
+        return [EntityView(int(r[0]), str(r[1]), str(r[2]), r[3]) for r in entities], self.all_relations()
+
+    # --- SearchIndex ---------------------------------------------------------------------------------------
+
+    def text_search(self, terms: Sequence[str], principal: Principal, limit: int) -> list[int]:
+        # Any of the terms (OR); a multi-word term matches as a phrase. Terms are SQL literals, so their
+        # characters cannot change the query.
+        if not terms:
+            return []
+        query = sql.SQL(" || ").join(
+            sql.SQL("phraseto_tsquery('public.kb_text', {})").format(sql.Literal(term)) for term in terms
+        )
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                sql.SQL(
+                    "WITH q AS (SELECT {query} AS query) "
+                    "SELECT c.id FROM chunk c JOIN document d ON d.id = c.document_id, q "
+                    "WHERE c.tsv @@ q.query AND {visible} "
+                    "ORDER BY ts_rank_cd(c.tsv, q.query) DESC, c.id LIMIT %(limit)s"
+                ).format(query=query, visible=VISIBLE),
+                {"groups": sorted(principal.groups), "limit": limit},
+            ).fetchall()
+        return [int(r[0]) for r in rows]
+
+    def vector_search(
+        self, space: EmbeddingSpace, vector: Sequence[float], principal: Principal, limit: int
+    ) -> list[int]:
+        with self._db.transaction() as connection:
+            space_id = self._space_id(connection, space)
+            # Keep scanning the HNSW index until enough rows pass the ACL filter (pgvector iterative scan).
+            connection.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
+            rows = connection.execute(
+                sql.SQL(
+                    "SELECT e.chunk_id FROM chunk_embedding e JOIN chunk c ON c.id = e.chunk_id "
+                    "JOIN document d ON d.id = c.document_id "
+                    "WHERE e.space_id = %(space)s AND {visible} "
+                    "ORDER BY e.embedding::halfvec({dims}) <=> %(vector)s::halfvec({dims}) LIMIT %(limit)s"
+                ).format(visible=VISIBLE, dims=sql.Literal(space.dimensions)),
+                {
+                    "space": space_id,
+                    "groups": sorted(principal.groups),
+                    "vector": vector_literal(vector),
+                    "limit": limit,
+                },
+            ).fetchall()
+        return [int(r[0]) for r in rows]
+
+    def entity_vector_search(self, space: EmbeddingSpace, vector: Sequence[float], limit: int) -> list[int]:
+        with self._db.transaction() as connection:
+            space_id = self._space_id(connection, space)
+            rows = connection.execute(
+                sql.SQL(
+                    "SELECT entity_id FROM entity_embedding WHERE space_id = %(space)s "
+                    "ORDER BY embedding::halfvec({dims}) <=> %(vector)s::halfvec({dims}) LIMIT %(limit)s"
+                ).format(dims=sql.Literal(space.dimensions)),
+                {"space": space_id, "vector": vector_literal(vector), "limit": limit},
+            ).fetchall()
+        return [int(r[0]) for r in rows]
+
+    def hits(self, chunk_ids: Sequence[int], principal: Principal) -> list[SearchHit]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                sql.SQL(
+                    "SELECT c.id, d.uri, d.title, c.heading, c.content FROM chunk c "
+                    "JOIN document d ON d.id = c.document_id WHERE c.id = ANY(%(ids)s) AND {visible}"
+                ).format(visible=VISIBLE),
+                {"ids": list(chunk_ids), "groups": sorted(principal.groups)},
+            ).fetchall()
+        by_id = {int(r[0]): SearchHit(int(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), 0.0, ()) for r in rows}
+        return [by_id[i] for i in dict.fromkeys(chunk_ids) if i in by_id]
+
+    def visible_entities(self, entity_ids: Sequence[int], principal: Principal) -> list[int]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                sql.SQL(
+                    "SELECT DISTINCT e.entity_id FROM evidence e JOIN chunk c ON c.id = e.chunk_id "
+                    "JOIN document d ON d.id = c.document_id WHERE e.entity_id = ANY(%(ids)s) AND {visible}"
+                ).format(visible=VISIBLE),
+                {"ids": list(entity_ids), "groups": sorted(principal.groups)},
+            ).fetchall()
+        visible = {int(r[0]) for r in rows}
+        return [i for i in dict.fromkeys(entity_ids) if i in visible]
+
+    def visible_relations(self, relation_ids: Sequence[int], principal: Principal) -> list[RelationView]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                sql.SQL(
+                    "SELECT r.id, r.relation_iri, r.subject_id, r.object_id, "
+                    "array_agg(DISTINCT e.chunk_id ORDER BY e.chunk_id) "
+                    "FROM relation r JOIN evidence e ON e.relation_id = r.id JOIN chunk c ON c.id = e.chunk_id "
+                    "JOIN document d ON d.id = c.document_id WHERE r.id = ANY(%(ids)s) AND {visible} GROUP BY r.id"
+                ).format(visible=VISIBLE),
+                {"ids": list(relation_ids), "groups": sorted(principal.groups)},
+            ).fetchall()
+        by_id = {
+            int(r[0]): RelationView(int(r[0]), str(r[1]), int(r[2]), int(r[3]), tuple(int(c) for c in r[4]))
+            for r in rows
+        }
+        return [by_id[i] for i in dict.fromkeys(relation_ids) if i in by_id]

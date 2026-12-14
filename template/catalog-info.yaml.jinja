@@ -1,0 +1,33 @@
+# Backstage catalog entity. The system wrapper repo aggregates these files.
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: [[ project_name ]]
+  description: [[ description ]]
+  annotations:
+    github.com/project-slug: [[ github_org ]]/[[ project_name ]]
+  tags:
+    - python
+    - rag
+    - knowledge-graph
+    - postgresql
+spec:
+  type: service
+  lifecycle: experimental
+  owner: [[ owner ]]
+  system: [[ system_name ]]
+  providesApis:
+    - [[ project_name ]]-api
+---
+apiVersion: backstage.io/v1alpha1
+kind: API
+metadata:
+  name: [[ project_name ]]-api
+  description: Search, graph and answer API of [[ project_name ]]
+spec:
+  type: openapi
+  lifecycle: experimental
+  owner: [[ owner ]]
+  system: [[ system_name ]]
+  definition:
+    $text: ./docs/api/openapi.json

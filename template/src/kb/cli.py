@@ -1,0 +1,194 @@
+"""`kb` command line: serve, worker, migrate, sync, eval, ontology and source checks, MCP server."""
+
+import argparse
+import json
+import logging
+import sys
+import time
+from pathlib import Path
+
+import yaml
+
+from kb.application.evaluation import parse_suite
+from kb.bootstrap import build, load_sources
+from kb.infrastructure.db import Database
+from kb.infrastructure.migrations import migrate
+from kb.infrastructure.ontology_rdf import knowledge_graph, load_ontology, shacl_report
+from kb.infrastructure.settings import Settings
+
+
+def _settings() -> Settings:
+    return Settings()  # values come from the environment
+
+
+def cmd_migrate(_: argparse.Namespace) -> int:
+    settings = _settings()
+    database = Database(settings.database_url, max_size=1)
+    database.open()
+    try:
+        applied = migrate(database, settings.migrations_dir)
+    finally:
+        database.close()
+    print(f"applied: {', '.join(applied) if applied else 'nothing (up to date)'}")
+    return 0
+
+
+def cmd_serve(_: argparse.Namespace) -> int:
+    import uvicorn
+
+    from kb.api.app import create_app
+
+    settings = _settings()
+    container = build(settings)
+    try:
+        uvicorn.run(create_app(container), host="0.0.0.0", port=settings.port, log_level=settings.log_level.lower())  # noqa: S104
+    finally:
+        container.close()
+    return 0
+
+
+def cmd_worker(args: argparse.Namespace) -> int:
+    container = build(_settings())
+    try:
+        while True:
+            container.worker.schedule_due_sources()
+            processed = container.worker.run_once()
+            if not processed:
+                if args.once:
+                    return 0
+                container.worker.backfill()
+                time.sleep(container.settings.worker_poll_seconds)
+    finally:
+        container.close()
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    """Sync sources now and run the extraction jobs they queue (no worker needed)."""
+    container = build(_settings())
+    try:
+        ids = args.source or [s.id for s in container.sources.sources if s.enabled]
+        for source_id in ids:
+            print(container.ingestion.sync_source(container.sources.source(source_id)))
+        container.worker.backfill()
+        processed = 0
+        while container.worker.run_once():
+            processed += 1
+        print(f"jobs processed: {processed}; queue: {container.queue.counts()}")
+    finally:
+        container.close()
+    return 0
+
+
+def cmd_eval(args: argparse.Namespace) -> int:
+    container = build(_settings())
+    try:
+        suite = parse_suite(yaml.safe_load(Path(args.file).read_text(encoding="utf-8")))
+        report = container.evaluation.run(suite)
+    finally:
+        container.close()
+    print(json.dumps(report.metrics, indent=2))
+    for miss in report.misses:
+        print(f"miss: {miss}")
+    for failure in report.failures:
+        print(f"FAILED {failure}")
+    return 0 if report.passed else 1
+
+
+def cmd_ontology(args: argparse.Namespace) -> int:
+    directory = Path(args.dir)
+    ontology = load_ontology(directory)
+    if args.action == "lint":
+        problems = ontology.lint()
+        problems += load_sources(Path(args.sources)).problems_with(ontology)
+        for problem in problems:
+            print(f"ontology: {problem}")
+        print(
+            f"{len(ontology.classes)} classes, {len(ontology.relations)} relations, {len(ontology.concepts)} concepts"
+        )
+        return 1 if problems else 0
+    container = build(_settings())
+    try:
+        entities, relations = container.store.facts()
+    finally:
+        container.close()
+    conforms, text = shacl_report(directory, knowledge_graph(entities, relations))
+    print(text)
+    return 0 if conforms else 1
+
+
+def cmd_graph_rebuild(_: argparse.Namespace) -> int:
+    container = build(_settings())
+    try:
+        print(f"relations projected: {container.graph.rebuild()}")
+    finally:
+        container.close()
+    return 0
+
+
+def cmd_openapi(args: argparse.Namespace) -> int:
+    """Print the OpenAPI contract, or compare it with the committed file (--check). Needs no database:
+    routes use the container only when called."""
+    from typing import cast
+
+    from kb.api.app import create_app
+    from kb.api.auth import Authenticator
+    from kb.bootstrap import Container
+
+    offline = Settings(database_url="postgresql://unused")
+    app = create_app(cast(Container, None), Authenticator(offline))
+    text = json.dumps(app.openapi(), indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+    if args.check:
+        if Path(args.check).read_text(encoding="utf-8") != text:
+            print(f"{args.check} is out of date: run `just openapi` and review the API change", file=sys.stderr)
+            return 1
+        return 0
+    sys.stdout.write(text)
+    return 0
+
+
+def cmd_mcp(_: argparse.Namespace) -> int:
+    from kb.mcp_server.server import create_server
+
+    container = build(_settings())
+    try:
+        create_server(container).run("stdio")
+    finally:
+        container.close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="kb", description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("migrate", help="apply database migrations").set_defaults(run=cmd_migrate)
+    commands.add_parser("serve", help="run the HTTP API").set_defaults(run=cmd_serve)
+    worker = commands.add_parser("worker", help="run scheduled syncs and the job queue")
+    worker.add_argument("--once", action="store_true", help="exit when the queue is empty")
+    worker.set_defaults(run=cmd_worker)
+    sync = commands.add_parser("sync", help="sync sources now (all enabled when none given)")
+    sync.add_argument("source", nargs="*")
+    sync.set_defaults(run=cmd_sync)
+    evaluate = commands.add_parser("eval", help="retrieval/extraction quality against thresholds")
+    evaluate.add_argument("--file", default="eval/retrieval.yaml")
+    evaluate.set_defaults(run=cmd_eval)
+    onto = commands.add_parser("ontology", help="lint the ontology or validate stored facts with SHACL")
+    onto.add_argument("action", choices=["lint", "validate"])
+    onto.add_argument("--dir", default="ontology")
+    onto.add_argument("--sources", default="sources.yaml")
+    onto.set_defaults(run=cmd_ontology)
+    commands.add_parser("graph-rebuild", help="recreate the AGE projection from the tables").set_defaults(
+        run=cmd_graph_rebuild
+    )
+    openapi = commands.add_parser("openapi", help="print the OpenAPI contract")
+    openapi.add_argument("--check", metavar="FILE", help="fail if FILE differs from the generated contract")
+    openapi.set_defaults(run=cmd_openapi)
+    commands.add_parser("mcp", help="run the MCP server on stdio").set_defaults(run=cmd_mcp)
+
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stderr)
+    result: int = args.run(args)
+    return result
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

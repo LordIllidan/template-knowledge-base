@@ -1,0 +1,218 @@
+"""Ports: what the use cases need from the outside world. Infrastructure implements them; unit tests use the
+in-memory fakes in tests/unit/fakes.py."""
+
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Protocol
+
+from kb.domain.model import (
+    EntityView,
+    Extraction,
+    ParsedDocument,
+    Principal,
+    Rejection,
+    RelationView,
+    SearchHit,
+)
+from kb.domain.ontology import Ontology
+from kb.domain.text import TextChunk
+
+
+@dataclass(frozen=True, slots=True)
+class RawDocument:
+    uri: str
+    media_type: str
+    content: bytes
+    acl: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddingSpace:
+    """One embedding model + dimension. Spaces live side by side so a model change is a blue/green switch."""
+
+    name: str
+    model: str
+    dimensions: int
+
+
+@dataclass(frozen=True, slots=True)
+class StoredChunk:
+    id: int
+    ordinal: int
+    content_hash: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChunkText:
+    id: int
+    document_uri: str
+    heading: str
+    content: str
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerDraft:
+    text: str
+    cited_chunk_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Job:
+    id: int
+    kind: str
+    payload: Mapping[str, Any]
+    attempts: int
+
+
+class Clock(Protocol):
+    def now(self) -> datetime: ...
+
+
+class Connector(Protocol):
+    """Lists and loads the items of one source (files, web pages, objects)."""
+
+    def fetch(self, options: Mapping[str, Any]) -> Iterator[RawDocument]: ...
+
+
+class Parser(Protocol):
+    def parse(self, raw: RawDocument) -> ParsedDocument: ...
+
+
+class Embedder(Protocol):
+    @property
+    def space(self) -> EmbeddingSpace: ...
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
+
+
+class LanguageModel(Protocol):
+    def extract(self, text: str, ontology: Ontology) -> Extraction:
+        """Entities and relations of `text`, restricted to the classes and relations of `ontology`."""
+        ...
+
+    def answer(self, question: str, contexts: Sequence[SearchHit]) -> AnswerDraft:
+        """An answer that cites the chunk ids it is based on."""
+        ...
+
+
+class DocumentStore(Protocol):
+    def ensure_source(self, source_id: str, connector: str) -> None: ...
+
+    def document_hash(self, source_id: str, uri: str) -> str | None:
+        """Content hash of the live document, None when it does not exist (or was deleted)."""
+        ...
+
+    def save_document(self, source_id: str, document: ParsedDocument) -> int:
+        """Create or update the document's metadata; its content hash is set by apply_chunk_changes."""
+        ...
+
+    def chunks_of(self, document_id: int) -> list[StoredChunk]: ...
+
+    def apply_chunk_changes(
+        self,
+        document_id: int,
+        keep: Mapping[int, int],
+        insert: Sequence[TextChunk],
+        delete: Sequence[int],
+        content_hash: str,
+    ) -> list[int]:
+        """In one transaction: renumber kept chunks (id -> ordinal), delete removed ones, insert new ones and
+        record the content hash (so a crash never leaves a document marked current with stale chunks)."""
+        ...
+
+    def delete_missing_documents(self, source_id: str, seen_uris: set[str]) -> int: ...
+
+    def chunk_texts(self, chunk_ids: Sequence[int]) -> list[ChunkText]: ...
+
+    def store_chunk_embeddings(self, space: EmbeddingSpace, vectors: Mapping[int, Sequence[float]]) -> None: ...
+
+    def chunks_without_embedding(self, space: EmbeddingSpace, limit: int) -> list[ChunkText]: ...
+
+    def chunks_not_extracted(self, extractor: str, limit: int) -> list[tuple[int, str]]:
+        """(chunk id, source id) of live chunks without an extraction run by `extractor`."""
+        ...
+
+
+class KnowledgeStore(Protocol):
+    def is_extracted(self, chunk_id: int, extractor: str) -> bool: ...
+
+    def resolve_entity(self, name: str, class_iri: str, concept_iri: str | None) -> tuple[int, bool]:
+        """Id of the matching entity (same class and normalized name or concept), creating it if needed;
+        the flag says whether it was created."""
+        ...
+
+    def upsert_relation(self, relation_iri: str, subject_id: int, object_id: int) -> int: ...
+
+    def add_evidence(
+        self, chunk_id: int, extractor: str, entity_ids: Sequence[int], relation_ids: Sequence[int]
+    ) -> None: ...
+
+    def save_rejections(self, chunk_id: int, extractor: str, rejections: Sequence[Rejection]) -> None: ...
+
+    def prune_orphans(self) -> tuple[list[int], list[int]]:
+        """Delete relations and entities no chunk proves any more; returns (relation ids, entity ids)."""
+        ...
+
+    def relation_endpoints(self, relation_ids: Sequence[int]) -> list[RelationView]: ...
+
+    def store_entity_embeddings(self, space: EmbeddingSpace, vectors: Mapping[int, Sequence[float]]) -> None: ...
+
+    def entities(self, entity_ids: Sequence[int]) -> list[EntityView]: ...
+
+    def entities_by_label(self, label: str, limit: int) -> list[EntityView]:
+        """Entities whose normalized name or concept label is similar to `label` (trigram)."""
+        ...
+
+
+class SearchIndex(Protocol):
+    def text_search(self, terms: Sequence[str], principal: Principal, limit: int) -> list[int]:
+        """Chunks containing any of the terms (a multi-word term as a phrase), best first."""
+        ...
+
+    def vector_search(
+        self, space: EmbeddingSpace, vector: Sequence[float], principal: Principal, limit: int
+    ) -> list[int]: ...
+
+    def entity_vector_search(self, space: EmbeddingSpace, vector: Sequence[float], limit: int) -> list[int]: ...
+
+    def hits(self, chunk_ids: Sequence[int], principal: Principal) -> list[SearchHit]:
+        """Chunks as hits in the given order, without the ones the principal may not see."""
+        ...
+
+    def visible_relations(self, relation_ids: Sequence[int], principal: Principal) -> list[RelationView]:
+        """Relations with the chunks that prove them; a relation without visible evidence is left out."""
+        ...
+
+    def visible_entities(self, entity_ids: Sequence[int], principal: Principal) -> list[int]:
+        """The entities (in the given order) that at least one chunk visible to the principal proves: the
+        name of an entity known only from restricted documents is itself restricted."""
+        ...
+
+
+class GraphIndex(Protocol):
+    """Projection of entities and relations to the property graph (Apache AGE) for traversals."""
+
+    def upsert(self, entity_ids: Sequence[int], relations: Sequence[RelationView]) -> None: ...
+
+    def delete(self, relation_ids: Sequence[int], entity_ids: Sequence[int]) -> None: ...
+
+    def neighbourhood(self, seed_ids: Sequence[int], hops: int, relation_iris: Sequence[str]) -> list[int]:
+        """Relation ids on paths of up to `hops` edges from the seeds (only the given types, if any)."""
+        ...
+
+    def paths(self, from_id: int, to_id: int, max_hops: int, limit: int) -> list[list[int]]: ...
+
+    def rebuild(self) -> int: ...
+
+
+class JobQueue(Protocol):
+    def enqueue(self, kind: str, payload: Mapping[str, Any], dedupe_key: str | None = None) -> None: ...
+
+    def claim(self) -> Job | None: ...
+
+    def complete(self, job_id: int) -> None: ...
+
+    def fail(self, job_id: int, error: str) -> None: ...
+
+    def last_enqueued(self, kind: str, dedupe_key: str) -> datetime | None: ...

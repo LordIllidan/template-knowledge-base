@@ -1,0 +1,77 @@
+# Copier template: knowledge base for RAG and knowledge graphs (Python, FastAPI, PostgreSQL 18 with
+# pgvector + Apache AGE), ontology-driven (OWL + SKOS + SHACL), with configurable ingestion and an MCP server.
+# Usage:
+#   copier copy --trust <path-or-git-url>/templates/knowledge-base ./kb-legal
+#   copier update --trust            # inside a generated repo, to pull template improvements
+_min_copier_version: "9.4.0"
+_subdirectory: template
+_answers_file: .copier-answers.yml
+# Same delimiters as the other templates: {{ }} stays literal (GitHub Actions, just).
+_envops:
+  block_start_string: "[%"
+  block_end_string: "%]"
+  variable_start_string: "[["
+  variable_end_string: "]]"
+  comment_start_string: "[#"
+  comment_end_string: "#]"
+  keep_trailing_newline: true
+
+project_name:
+  type: str
+  help: Repo name (kebab-case), e.g. kb-legal. Also the container name.
+  default: kb-example
+  validator: >-
+    [% if not (project_name | regex_search('^[a-z][a-z0-9-]*[a-z0-9]$')) %]
+    must be kebab-case: lowercase letters, digits and dashes
+    [% endif %]
+
+domain:
+  type: str
+  help: Knowledge domain this base covers (e.g. legal, products, support)
+  default: "[[ project_name | replace('kb-', '') ]]"
+
+http_port:
+  type: int
+  help: Local HTTP port for `just dev` (each service should get a unique default)
+  default: 5100
+
+db_name:
+  type: str
+  help: PostgreSQL database name (snake_case)
+  default: "kb_[[ domain | replace('-', '_') ]]"
+
+ontology_namespace:
+  type: str
+  help: Base IRI of the domain ontology (ends with # or /)
+  default: "https://example.org/[[ domain ]]/ontology#"
+  validator: >-
+    [% if not (ontology_namespace | regex_search('^https?://[^\\s]+[#/]$')) %]
+    must be an http(s) IRI ending with # or /
+    [% endif %]
+
+owner:
+  type: str
+  help: Owning team (Backstage group / CODEOWNERS), e.g. team-knowledge
+  default: team-platform
+
+github_org:
+  type: str
+  help: GitHub organization (for CODEOWNERS / catalog links)
+  default: my-org
+
+system_name:
+  type: str
+  help: System this service belongs to (Backstage system / system wrapper repo name)
+  default: my-system
+
+description:
+  type: str
+  help: One-line description
+  default: "[[ domain | capitalize ]] knowledge base (RAG + knowledge graph)"
+
+_exclude:
+  - "copier.yml"
+  - ".git"
+  - ".venv"
+  - "__pycache__"
+  - "~*"

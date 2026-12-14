@@ -1,0 +1,35 @@
+# Retrieval and extraction quality gates (`kb eval`, run in CI against eval/corpus with the deterministic
+# hash embedder and recorded extractions). Add a case for every question users ask that the base got wrong.
+thresholds:
+  k: 3
+  recall_at_k: 0.85
+  mrr: 0.7
+  extraction_precision: 0.9
+  extraction_recall: 0.9
+
+retrieval:
+  - question: Gdzie ma siedzibę Nordwind?
+    expect_documents: [o-firmie.md]
+  - question: Jak długa jest gwarancja na pompę ciepła?
+    expect_documents: [gwarancja.md]
+  - question: Kto odpowiada za jakość w firmie?
+    expect_documents: [zespol.md]
+  - question: Czy Aura 12 spełnia wymagania GDPR?
+    expect_documents: [zgodnosc.md]
+  - question: Jakie urządzenia grzewcze produkuje firma?
+    expect_documents: [o-firmie.md]
+  - question: Ile trwa przyjazd serwisu po awarii?
+    expect_documents: [gwarancja.md]
+  - question: Jakie produkty planowane są na 2027 rok?
+    expect_documents: [plan-2027.md]
+    groups: [management]
+
+extraction:
+  - text: Anna Kowalska pracuje dla Nordwind Sp. z o.o. jako dyrektor ds. jakości.
+    expect:
+      - [Anna Kowalska, worksFor, Nordwind Sp. z o.o.]
+  - text: Nordwind produkuje dwie pompy ciepła powietrze-woda, Aura 12 i Aura 20. Aura 12 jest zgodna z RODO.
+    expect:
+      - [Nordwind, manufactures, Aura 12]
+      - [Nordwind, manufactures, Aura 20]
+      - [Aura 12, compliesWith, RODO]

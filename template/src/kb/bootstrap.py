@@ -1,0 +1,112 @@
+"""Composition root: the only module that picks adapters for ports, based on Settings."""
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import yaml
+
+from kb.application.answering import AnsweringService
+from kb.application.evaluation import EvaluationService
+from kb.application.extraction import ExtractionService
+from kb.application.ingestion import IngestionService
+from kb.application.ports import Embedder, EmbeddingSpace, LanguageModel
+from kb.application.search import SearchService
+from kb.application.sources import SourcesConfig, parse_sources
+from kb.application.worker import Worker
+from kb.domain.ontology import Ontology
+from kb.infrastructure.clock import SystemClock
+from kb.infrastructure.connectors import FilesystemConnector, HttpConnector
+from kb.infrastructure.db import Database
+from kb.infrastructure.embedders import HashEmbedder, OpenAICompatibleEmbedder
+from kb.infrastructure.graph import AgeGraphIndex
+from kb.infrastructure.llm import ClaudeLanguageModel, NoLanguageModel, RecordedLanguageModel
+from kb.infrastructure.ontology_rdf import load_ontology
+from kb.infrastructure.parsers import DefaultParser
+from kb.infrastructure.postgres import PostgresStore
+from kb.infrastructure.queue import PostgresJobQueue
+from kb.infrastructure.settings import Settings
+
+
+def load_sources(path: Path) -> SourcesConfig:
+    return parse_sources(yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {})
+
+
+def make_embedder(settings: Settings) -> Embedder:
+    space = EmbeddingSpace(settings.embedding_space, settings.embedding_model, settings.embedding_dimensions)
+    if settings.embedding_provider == "openai":
+        return OpenAICompatibleEmbedder(
+            space, settings.embedding_base_url, settings.embedding_api_key.get_secret_value()
+        )
+    return HashEmbedder(space)
+
+
+def make_language_model(settings: Settings) -> tuple[LanguageModel, str]:
+    if settings.llm_provider == "claude":
+        model = ClaudeLanguageModel(settings.llm_extraction_model, settings.llm_answer_model)
+        return model, settings.llm_extraction_model
+    if settings.llm_provider == "recorded":
+        return RecordedLanguageModel(settings.llm_recordings_dir), "recorded"
+    return NoLanguageModel(), "none"
+
+
+@dataclass(frozen=True)
+class Container:
+    settings: Settings
+    database: Database
+    store: PostgresStore
+    graph: AgeGraphIndex
+    queue: PostgresJobQueue
+    ontology: Ontology
+    sources: SourcesConfig
+    ingestion: IngestionService
+    extraction: ExtractionService
+    search: SearchService
+    answering: AnsweringService
+    evaluation: EvaluationService
+    worker: Worker
+
+    def close(self) -> None:
+        self.database.close()
+
+
+def build(settings: Settings, language_model: tuple[LanguageModel, str] | None = None) -> Container:
+    """Wire everything from settings; `language_model` (model, name) replaces the configured one (tests)."""
+    database = Database(settings.database_url)
+    database.open()
+    store = PostgresStore(database)
+    graph = AgeGraphIndex(database, store)
+    queue = PostgresJobQueue(database)
+    ontology = load_ontology(settings.ontology_dir)
+    sources = load_sources(settings.sources_file)
+    embedder = make_embedder(settings)
+    model, model_name = language_model or make_language_model(settings)
+
+    ingestion = IngestionService(
+        store,
+        store,
+        graph,
+        embedder,
+        DefaultParser(),
+        {"filesystem": FilesystemConnector(settings.ingest_root), "http": HttpConnector()},
+        queue,
+    )
+    extraction = ExtractionService(store, store, graph, model, embedder, ontology, sources, model_name)
+    search = SearchService(store, store, graph, embedder, ontology)
+    answering = AnsweringService(search, model)
+    evaluation = EvaluationService(search, model, ontology)
+    worker = Worker(queue, store, sources, ingestion, extraction, SystemClock())
+    return Container(
+        settings,
+        database,
+        store,
+        graph,
+        queue,
+        ontology,
+        sources,
+        ingestion,
+        extraction,
+        search,
+        answering,
+        evaluation,
+        worker,
+    )

@@ -1,0 +1,86 @@
+"""MCP server (stdio): the knowledge base as tools for agents. The caller's ACL groups come from MCP_GROUPS
+(comma-separated), set by whoever launches the server for a given agent."""
+
+import os
+from typing import Any
+
+from mcp.server import MCPServer
+
+from kb.bootstrap import Container
+from kb.domain.model import Principal, SearchHit, Subgraph
+from kb.domain.ontology import local_name
+
+
+def _hit(hit: SearchHit) -> dict[str, Any]:
+    return {
+        "chunk_id": hit.chunk_id,
+        "document": hit.document_uri,
+        "title": hit.title,
+        "section": hit.heading,
+        "text": hit.content,
+    }
+
+
+def _subgraph(container: Container, graph: Subgraph) -> dict[str, Any]:
+    names = {e.id: e.name for e in graph.entities}
+    return {
+        "entities": [{"id": e.id, "name": e.name, "type": local_name(e.class_iri)} for e in graph.entities],
+        "facts": [
+            {
+                "subject": names.get(r.subject_id, r.subject_id),
+                "relation": container.ontology.label(r.relation_iri),
+                "object": names.get(r.object_id, r.object_id),
+                "evidence": list(r.evidence_chunk_ids),
+            }
+            for r in graph.relations
+        ],
+        "evidence": [_hit(h) for h in graph.evidence],
+    }
+
+
+def create_server(container: Container) -> MCPServer:
+    server: MCPServer = MCPServer(
+        "knowledge-base",
+        instructions="Search the organization's knowledge base and its knowledge graph; cite the returned sources.",
+    )
+    groups = frozenset(g.strip() for g in os.environ.get("MCP_GROUPS", "").split(",") if g.strip())
+    principal = Principal("mcp", groups, frozenset({"kb.read"}))
+
+    @server.tool()
+    def search(query: str, k: int = 8) -> list[dict[str, Any]]:
+        """Search the knowledge base (full-text + semantic). Returns text fragments with their source."""
+        return [_hit(h) for h in container.search.hybrid(query, principal, min(max(k, 1), 30))]
+
+    @server.tool()
+    def expand_entity(query: str = "", entity_ids: list[int] | None = None, hops: int = 2) -> dict[str, Any]:
+        """Facts around the entities named in `query` (or the given entity ids), up to `hops` relations away,
+        each with the fragments that prove it."""
+        graph = container.search.expand(principal, query, entity_ids or [], min(max(hops, 1), 3))
+        return _subgraph(container, graph)
+
+    @server.tool()
+    def path_between(from_entity_id: int, to_entity_id: int, max_hops: int = 3) -> list[dict[str, Any]]:
+        """How two entities are connected (shortest chains of facts first)."""
+        return [
+            _subgraph(container, g) for g in container.search.paths(principal, from_entity_id, to_entity_id, max_hops)
+        ]
+
+    @server.tool()
+    def answer(question: str) -> dict[str, Any]:
+        """Answer from the knowledge base with citations; `grounded` is false when the sources do not support it."""
+        result = container.answering.answer(question, principal)
+        return {"answer": result.text, "grounded": result.grounded, "citations": [_hit(h) for h in result.citations]}
+
+    @server.tool()
+    def ontology() -> dict[str, Any]:
+        """Entity types and relation types of this knowledge base (what can be asked about)."""
+        o = container.ontology
+        return {
+            "types": {local_name(c.iri): c.definition for c in o.classes.values()},
+            "relations": {
+                local_name(r.iri): f"{local_name(r.domain)} -> {local_name(r.range)}: {r.definition}"
+                for r in o.relations.values()
+            },
+        }
+
+    return server

@@ -1,0 +1,104 @@
+[project]
+name = "[[ project_name ]]"
+version = "0.1.0"
+description = "[[ description ]]"
+readme = "README.md"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "anthropic>=1.0",
+    "fastapi>=0.120",
+    "httpx>=0.28",
+    "mcp>=1.20",
+    "psycopg[binary]>=3.2",
+    "psycopg-pool>=3.2",
+    "pydantic>=2.10",
+    "pydantic-settings>=2.6",
+    "pyjwt[crypto]>=2.10",
+    "pypdf>=5.0",
+    "pyshacl>=0.30",
+    "pyyaml>=6.0",
+    "rdflib>=7.1",
+    "uvicorn[standard]>=0.34",
+]
+
+[project.scripts]
+kb = "kb.cli:main"
+
+[dependency-groups]
+dev = [
+    "deptry>=0.23",
+    "mutmut>=3.3",
+    "mypy>=1.15",
+    "pytest>=8.3",
+    "pytest-cov>=6.0",
+    "ruff>=0.11",
+    "testcontainers[postgres]>=4.10",
+    "types-pyyaml>=6.0",
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kb"]
+
+[tool.uv]
+# Supply-chain cooldown: only versions published at least a week ago (same rule as the other templates).
+exclude-newer = "7 days"
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "C4", "PT", "RET", "N", "PTH", "T20", "ERA", "PL", "BLE", "A", "DTZ"]
+ignore = [
+    "PLR0913", # use cases take their ports explicitly
+    "PLR0917", # ... positionally, in the composition root
+    "PLR2004", # thresholds are named where they matter
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S106", "PLR0915"]  # asserts; throwaway test database password
+"src/kb/cli.py" = ["T201", "PLC0415"]
+
+[tool.ruff.format]
+docstring-code-format = true
+
+[tool.mypy]
+strict = true
+python_version = "3.13"
+mypy_path = "src"
+packages = ["kb"]
+plugins = ["pydantic.mypy"]
+warn_unreachable = true
+# Inline form on purpose: an array-of-tables header would clash with the template delimiters.
+overrides = [{ module = ["pyshacl.*", "testcontainers.*"], ignore_missing_imports = true }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers --strict-config -ra"
+markers = ["integration: needs Docker (PostgreSQL 18 + pgvector + Apache AGE)"]
+filterwarnings = ["error", "ignore::DeprecationWarning:testcontainers.*", "ignore::DeprecationWarning:rdflib.*"]
+
+[tool.coverage.run]
+source = ["kb"]
+branch = true
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_covered = true
+exclude_also = ["if __name__ == .__main__.:", "raise NotImplementedError", "\\.\\.\\."]
+
+[tool.deptry]
+known_first_party = ["kb"]
+
+[tool.deptry.per_rule_ignores]
+DEP002 = ["uvicorn", "psycopg-pool"]
+
+[tool.mutmut]
+paths_to_mutate = ["src/kb/domain/", "src/kb/application/"]
+tests_dir = ["tests/unit/"]

@@ -1,0 +1,108 @@
+"""Core values shared by the layers. Immutable and free of I/O."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True, slots=True)
+class Principal:
+    """Caller of the API or MCP server. Documents with an ACL are visible only to members of a listed group."""
+
+    subject: str
+    groups: frozenset[str] = frozenset()
+    scopes: frozenset[str] = frozenset()
+
+    def can_see(self, acl: tuple[str, ...]) -> bool:
+        return not acl or bool(self.groups.intersection(acl))
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedDocument:
+    """A source item converted to Markdown, ready for chunking."""
+
+    uri: str
+    title: str
+    text: str
+    acl: tuple[str, ...] = ()
+    metadata: Mapping[str, str] = field(default_factory=dict[str, str])
+
+
+@dataclass(frozen=True, slots=True)
+class ExtractedEntity:
+    name: str
+    class_iri: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExtractedRelation:
+    """A fact between two entities of the same extraction, referred to by name."""
+
+    subject: str
+    relation_iri: str
+    object: str
+
+
+@dataclass(frozen=True, slots=True)
+class Extraction:
+    entities: tuple[ExtractedEntity, ...] = ()
+    relations: tuple[ExtractedRelation, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Rejection:
+    """A fact the ontology does not allow; kept for human review instead of entering the graph."""
+
+    item: str
+    reason: str
+
+
+@dataclass(frozen=True, slots=True)
+class CheckedExtraction:
+    entities: tuple[ExtractedEntity, ...]
+    relations: tuple[ExtractedRelation, ...]
+    rejections: tuple[Rejection, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SearchHit:
+    chunk_id: int
+    document_uri: str
+    title: str
+    heading: str
+    content: str
+    score: float
+    channels: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class EntityView:
+    id: int
+    name: str
+    class_iri: str
+    concept_iri: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RelationView:
+    id: int
+    relation_iri: str
+    subject_id: int
+    object_id: int
+    evidence_chunk_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Subgraph:
+    """Entities and relations reached from the seeds, with the chunks that prove each relation."""
+
+    seeds: tuple[EntityView, ...]
+    entities: tuple[EntityView, ...]
+    relations: tuple[RelationView, ...]
+    evidence: tuple[SearchHit, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    text: str
+    citations: tuple[SearchHit, ...]
+    grounded: bool

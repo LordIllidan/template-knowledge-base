@@ -1,0 +1,32 @@
+# Ingestion sources (validated by `kb sources check` in `just check`). Every source is synced on its schedule
+# by the worker, or on demand: `kb sync <id>` / POST /api/sources/<id>/sync.
+#   connector: filesystem (options: path, glob) | http (options: urls)
+#   chunking: max_chars, overlap_chars
+#   extraction_profile: subset of the ontology used to extract facts from this source
+#   acl: groups that may see the documents (empty = everyone with kb.read)
+
+extraction_profiles:
+  default:
+    classes: []
+    relations: []
+
+sources:
+  - id: handbook
+    connector: filesystem
+    options:
+      path: eval/corpus/public
+      glob: "**/*.md"
+    schedule_minutes: 60
+    chunking:
+      max_chars: 1200
+      overlap_chars: 150
+    extraction_profile: default
+    acl: []
+
+  - id: internal
+    connector: filesystem
+    options:
+      path: eval/corpus/internal
+      glob: "**/*.md"
+    schedule_minutes: 60
+    acl: [management]

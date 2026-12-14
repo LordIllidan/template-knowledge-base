@@ -1,0 +1,48 @@
+"""Runtime configuration from environment variables (12-factor). Secrets come only from the environment."""
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", frozen=True)
+
+    database_url: str = Field(description="postgresql://user:password@host:5432/db")
+    port: int = 8000
+    log_level: str = "INFO"
+
+    sources_file: Path = Path("sources.yaml")
+    # Filesystem sources resolve their `path` under this directory and may not leave it.
+    ingest_root: Path = Path()
+    ontology_dir: Path = Path("ontology")
+    migrations_dir: Path = Path("migrations")
+
+    # Embeddings: "hash" is a deterministic local model for development and CI (lexical similarity only);
+    # "openai" is any OpenAI-compatible /v1/embeddings endpoint (OpenAI, Ollama, vLLM, TEI, Azure).
+    embedding_provider: Literal["hash", "openai"] = "hash"
+    embedding_space: str = "hash-256"
+    embedding_model: str = "hash"
+    embedding_dimensions: int = Field(default=256, ge=1, le=4000)
+    embedding_base_url: str = "http://localhost:11434/v1"
+    embedding_api_key: SecretStr = SecretStr("")
+
+    # Language model for extraction and answers: "claude" (Anthropic API, credentials from the standard
+    # ANTHROPIC_* variables), "recorded" (eval/recordings, deterministic, for CI) or "none" (search only).
+    llm_provider: Literal["claude", "recorded", "none"] = "none"
+    llm_extraction_model: str = "claude-haiku-5-5"
+    llm_answer_model: str = "claude-opus-5-5"
+    llm_recordings_dir: Path = Path("eval/recordings")
+
+    # Authentication: JWT bearer tokens from an OIDC issuer (JWKS). Groups claim drives document ACLs.
+    auth_issuer: str = ""
+    auth_audience: str = ""
+    auth_jwks_url: str = ""
+    auth_groups_claim: str = "groups"
+    # Local development only: accept unsigned requests as this subject with all scopes. Refused when an
+    # issuer is configured.
+    auth_dev_subject: str = ""
+
+    worker_poll_seconds: float = Field(default=2.0, gt=0)
