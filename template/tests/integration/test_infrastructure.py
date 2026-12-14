@@ -8,6 +8,7 @@ from rdflib import RDF, URIRef
 
 from kb.application.ports import EmbeddingSpace, RawDocument
 from kb.domain.model import EntityView, RelationView
+from kb.domain.ontology import local_name
 from kb.infrastructure.db import Database
 from kb.infrastructure.embedders import HashEmbedder
 from kb.infrastructure.migrations import migrate
@@ -104,7 +105,7 @@ def test_ontology_files_load_and_pass_lint() -> None:
 
     assert ontology.lint() == []
     assert {"Person", "Organization", "Product", "Regulation", "Location"} <= {
-        iri.split("#")[-1] for iri in ontology.classes
+        local_name(iri) for iri in ontology.classes
     }
     gdpr = ontology.concept_for("General Data Protection Regulation")
     assert gdpr is not None
