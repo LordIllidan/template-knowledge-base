@@ -1,0 +1,85 @@
+"""Configuration of ingestion (sources.yaml): where data comes from and how it is processed."""
+
+from typing import Any, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from kb.domain.ontology import Ontology, local_name
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Chunking(_Strict):
+    max_chars: int = Field(default=1200, ge=200, le=8000)
+    overlap_chars: int = Field(default=150, ge=0, le=2000)
+
+    @model_validator(mode="after")
+    def _overlap_below_size(self) -> Self:
+        if self.overlap_chars >= self.max_chars:
+            raise ValueError("overlap_chars must be smaller than max_chars")
+        return self
+
+
+class ExtractionProfile(_Strict):
+    """Subset of the ontology one source is extracted with (empty lists = everything)."""
+
+    classes: tuple[str, ...] = ()
+    relations: tuple[str, ...] = ()
+    enabled: bool = True
+
+
+class Source(_Strict):
+    id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,62}$")
+    connector: Literal["filesystem", "http"]
+    options: dict[str, Any] = Field(default_factory=dict)
+    schedule_minutes: int | None = Field(default=None, ge=1)
+    chunking: Chunking = Chunking()
+    extraction_profile: str = "default"
+    acl: tuple[str, ...] = ()
+    enabled: bool = True
+
+
+class SourcesConfig(_Strict):
+    extraction_profiles: dict[str, ExtractionProfile] = Field(default_factory=lambda: {"default": ExtractionProfile()})
+    sources: tuple[Source, ...] = ()
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        ids = [source.id for source in self.sources]
+        duplicates = sorted({i for i in ids if ids.count(i) > 1})
+        if duplicates:
+            raise ValueError(f"duplicate source ids: {', '.join(duplicates)}")
+        for source in self.sources:
+            if source.extraction_profile not in self.extraction_profiles:
+                raise ValueError(f"source {source.id}: unknown extraction_profile {source.extraction_profile}")
+        return self
+
+    def source(self, source_id: str) -> Source:
+        for source in self.sources:
+            if source.id == source_id:
+                return source
+        raise KeyError(f"unknown source {source_id}")
+
+    def problems_with(self, ontology: Ontology) -> list[str]:
+        """Profiles that name classes or relations the ontology does not have."""
+        problems: list[str] = []
+        known = {local_name(iri): iri for iri in [*ontology.classes, *ontology.relations]}
+        for name, profile in self.extraction_profiles.items():
+            for item in [*profile.classes, *profile.relations]:
+                if item not in known and item not in known.values():
+                    problems.append(f"extraction profile {name}: {item} is not in the ontology")
+        return problems
+
+    def ontology_for(self, profile_name: str, ontology: Ontology) -> Ontology:
+        profile = self.extraction_profiles[profile_name]
+        resolve = {local_name(iri): iri for iri in [*ontology.classes, *ontology.relations]}
+        return ontology.profile(
+            [resolve.get(item, item) for item in profile.classes],
+            [resolve.get(item, item) for item in profile.relations],
+        )
+
+
+def parse_sources(data: Any) -> SourcesConfig:
+    return SourcesConfig.model_validate(data or {})

@@ -1,0 +1,117 @@
+"""HTTP contract: authentication and scopes, ACL, problem details, OpenAPI contract file up to date."""
+
+import json
+from collections.abc import Iterator
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from kb.api.app import create_app
+from kb.api.auth import ADMIN, READ, Authenticator
+from kb.bootstrap import Container
+from kb.cli import main
+from kb.domain.model import Principal
+from tests.integration.conftest import ROOT
+
+pytestmark = pytest.mark.integration
+
+TOKENS = {
+    "reader": Principal("reader", frozenset(), frozenset({READ})),
+    "manager": Principal("manager", frozenset({"management"}), frozenset({READ})),
+    "admin": Principal("admin", frozenset(), frozenset({READ, ADMIN})),
+    "nobody": Principal("nobody"),
+}
+
+
+class TokenTable(Authenticator):
+    """Opaque test tokens instead of JWTs (JWT validation itself is PyJWT's job)."""
+
+    def __init__(self) -> None:
+        pass
+
+    def authenticate(self, token: str | None) -> Principal:
+        if token not in TOKENS:
+            raise HTTPException(401, "invalid token")
+        return TOKENS[token]
+
+
+@pytest.fixture(scope="module")
+def client(kb: Container) -> Iterator[TestClient]:
+    with TestClient(create_app(kb, TokenTable())) as test_client:
+        yield test_client
+
+
+def auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_requests_without_a_valid_token_are_rejected_as_problem_details(client: TestClient) -> None:
+    response = client.post("/api/search", json={"query": "gwarancja"})
+
+    assert response.status_code == 401
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json()["status"] == 401
+
+
+def test_endpoints_require_their_scope(client: TestClient) -> None:
+    assert client.post("/api/search", json={"query": "x"}, headers=auth("nobody")).status_code == 403
+    assert client.post("/api/sources/handbook/sync", headers=auth("reader")).status_code == 403
+
+
+def test_search_returns_hits_the_caller_may_see(client: TestClient) -> None:
+    body = {"query": "plan rozwoju 2027", "k": 5}
+
+    reader = client.post("/api/search", json=body, headers=auth("reader")).json()
+    manager = client.post("/api/search", json=body, headers=auth("manager")).json()
+
+    assert "plan-2027.md" not in [h["document_uri"] for h in reader]
+    assert manager[0]["document_uri"] == "plan-2027.md"
+
+
+def test_invalid_input_is_a_bad_request(client: TestClient) -> None:
+    assert client.post("/api/search", json={"query": ""}, headers=auth("reader")).status_code == 422
+    response = client.post(
+        "/api/graph/expand", json={"query": "Nordwind", "relations": ["urn:x#owns"]}, headers=auth("reader")
+    )
+    assert response.status_code == 400
+    assert "unknown relation" in response.json()["detail"]
+
+
+def test_graph_endpoints_return_facts_and_paths(client: TestClient) -> None:
+    graph = client.post("/api/graph/expand", json={"query": "Anna Kowalska", "hops": 1}, headers=auth("reader")).json()
+    names = {e["name"]: e["id"] for e in graph["entities"]}
+
+    assert {"Anna Kowalska", "Nordwind Sp. z o.o."} <= set(names)
+    paths = client.get(
+        "/api/graph/paths",
+        params={"from": names["Anna Kowalska"], "to": names["Nordwind Sp. z o.o."], "max_hops": 1},
+        headers=auth("reader"),
+    ).json()
+    assert len(paths[0]["relations"]) == 1
+
+
+def test_answer_cites_its_sources(client: TestClient) -> None:
+    response = client.post("/api/answer", json={"question": "Ile trwa gwarancja?"}, headers=auth("reader")).json()
+
+    assert response["grounded"]
+    assert response["citations"][0]["document_uri"] == "gwarancja.md"
+
+
+def test_admin_queues_a_source_sync(client: TestClient) -> None:
+    assert client.post("/api/sources/handbook/sync", headers=auth("admin")).status_code == 202
+    assert client.post("/api/sources/missing/sync", headers=auth("admin")).status_code == 404
+
+
+def test_ontology_and_health_endpoints(client: TestClient) -> None:
+    ontology = client.get("/api/ontology", headers=auth("reader")).json()
+
+    assert {"Person", "Organization", "Product"} <= {c["name"] for c in ontology["classes"]}
+    assert client.get("/healthz/live").json() == {"status": "ok"}
+    assert client.get("/healthz/ready").status_code == 200
+
+
+def test_committed_openapi_contract_is_up_to_date(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["openapi", "--check", str(ROOT / "docs" / "api" / "openapi.json")]) == 0
+    assert json.loads((ROOT / "docs" / "api" / "openapi.json").read_text("utf-8"))["info"]["title"]
+    capsys.readouterr()

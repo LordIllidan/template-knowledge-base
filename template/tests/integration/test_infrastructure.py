@@ -1,0 +1,133 @@
+"""Adapters on their own: job queue, migrations, embedding spaces, parsers, RDF ontology loading, SHACL."""
+
+import io
+
+import pytest
+from pypdf import PdfWriter
+from rdflib import RDF, URIRef
+
+from kb.application.ports import EmbeddingSpace, RawDocument
+from kb.domain.model import EntityView, RelationView
+from kb.domain.ontology import local_name
+from kb.infrastructure.db import Database
+from kb.infrastructure.embedders import HashEmbedder
+from kb.infrastructure.migrations import migrate
+from kb.infrastructure.ontology_rdf import knowledge_graph, load_ontology, shacl_report
+from kb.infrastructure.parsers import DefaultParser
+from kb.infrastructure.postgres import PostgresStore
+from kb.infrastructure.queue import MAX_ATTEMPTS, PostgresJobQueue
+from tests.integration.conftest import ROOT
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def database(database_url: str) -> Database:
+    db = Database(database_url, max_size=2)
+    db.open()
+    return db
+
+
+def test_migrations_are_applied_once(database: Database) -> None:
+    assert migrate(database, ROOT / "migrations") == []
+    database.close()
+
+
+def test_queue_deduplicates_retries_with_backoff_and_parks_dead_jobs(database: Database) -> None:
+    queue = PostgresJobQueue(database)
+    queue.enqueue("test_job", {"n": 1}, dedupe_key="only-once")
+    queue.enqueue("test_job", {"n": 2}, dedupe_key="only-once")
+    with database.transaction() as connection:
+        connection.execute("UPDATE job SET run_after = now() - interval '1 hour' WHERE kind <> 'test_job'")
+        connection.execute("UPDATE job SET status = 'done' WHERE kind <> 'test_job'")
+
+    job = queue.claim()
+    assert job is not None
+    assert (job.kind, job.payload, job.attempts) == ("test_job", {"n": 1}, 1)
+    assert queue.claim() is None
+
+    for _ in range(MAX_ATTEMPTS):
+        queue.fail(job.id, "boom")
+        with database.transaction() as connection:
+            connection.execute("UPDATE job SET run_after = now() WHERE id = %s", (job.id,))
+        retried = queue.claim()
+        if retried is None:
+            break
+    assert queue.counts().get("dead", 0) >= 1
+    assert queue.last_enqueued("test_job", "only-once") is not None
+    database.close()
+
+
+def test_embedding_space_cannot_change_model_under_the_same_name(database: Database) -> None:
+    store = PostgresStore(database)
+    store.store_chunk_embeddings(EmbeddingSpace("space-x", "model-a", 4), {})
+    store.chunks_without_embedding(EmbeddingSpace("space-x", "model-a", 4), 1)
+
+    with pytest.raises(ValueError, match="new EMBEDDING_SPACE"):
+        PostgresStore(database).chunks_without_embedding(EmbeddingSpace("space-x", "model-b", 4), 1)
+    database.close()
+
+
+def test_hash_embedder_is_deterministic_and_normalized() -> None:
+    embedder = HashEmbedder(EmbeddingSpace("h", "hash", 64))
+
+    first, second = embedder.embed(["Pompa ciepła", "pompa  ciepla"])
+
+    assert first == second
+    assert sum(v * v for v in first) == pytest.approx(1.0)
+
+
+def test_parser_converts_html_markdown_and_pdf() -> None:
+    parser = DefaultParser()
+    html = RawDocument(
+        "https://x/a",
+        "text/html",
+        "<title>Tytuł</title><nav>menu</nav><h2>Sekcja</h2><p>Treść &amp; więcej</p>".encode(),
+    )
+    page = io.BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(100, 100)
+    writer.write(page)
+
+    parsed_html = parser.parse(html)
+    parsed_md = parser.parse(RawDocument("a.md", "text/markdown", "# Nagłówek\n\nTekst".encode()))
+    parsed_pdf = parser.parse(RawDocument("a.pdf", "application/pdf", page.getvalue()))
+
+    assert (parsed_html.title, "menu" in parsed_html.text) == ("Tytuł", False)
+    assert "## Sekcja" in parsed_html.text
+    assert "Treść & więcej" in parsed_html.text
+    assert parsed_md.title == "Nagłówek"
+    assert (parsed_pdf.title, parsed_pdf.text) == ("a.pdf", "")
+
+
+def test_ontology_files_load_and_pass_lint() -> None:
+    ontology = load_ontology(ROOT / "ontology")
+
+    assert ontology.lint() == []
+    assert {"Person", "Organization", "Product", "Regulation", "Location"} <= {
+        local_name(iri) for iri in ontology.classes
+    }
+    gdpr = ontology.concept_for("General Data Protection Regulation")
+    assert gdpr is not None
+    assert gdpr.class_iri is not None
+
+
+def test_shacl_reports_facts_that_break_the_shapes() -> None:
+    ontology = load_ontology(ROOT / "ontology")
+    ns = ontology.namespace
+    entities = [
+        EntityView(1, "Nordwind", f"{ns}Organization"),
+        EntityView(2, "Gdańsk", f"{ns}Location"),
+        EntityView(3, "Berlin", f"{ns}Location"),
+    ]
+    relations = [
+        RelationView(1, f"{ns}headquarteredIn", 1, 2),
+        RelationView(2, f"{ns}headquarteredIn", 1, 3),
+    ]
+
+    graph = knowledge_graph(entities, relations)
+    conforms, report = shacl_report(ROOT / "ontology", graph)
+
+    assert (URIRef("urn:kb:entity:1"), RDF.type, URIRef(f"{ns}Organization")) in graph
+    assert not conforms
+    assert "najwyżej jedną siedzibę" in report

@@ -1,0 +1,194 @@
+"""Adapters for external systems without the network: language models (Claude request shape, recordings),
+embeddings over HTTP, connectors, the MCP server and the CLI."""
+
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from kb.application.ports import EmbeddingSpace
+from kb.bootstrap import Container
+from kb.cli import main
+from kb.domain.model import SearchHit
+from kb.infrastructure.connectors import FilesystemConnector, HttpConnector
+from kb.infrastructure.embedders import OpenAICompatibleEmbedder
+from kb.infrastructure.llm import (
+    ClaudeLanguageModel,
+    NoLanguageModel,
+    RecordedLanguageModel,
+    extraction_schema,
+    ontology_brief,
+    parse_extraction,
+)
+from kb.infrastructure.ontology_rdf import load_ontology
+from kb.mcp_server.server import create_server
+from tests.integration.conftest import ROOT
+
+pytestmark = pytest.mark.integration
+
+ONTOLOGY = load_ontology(ROOT / "ontology")
+NS = ONTOLOGY.namespace
+HIT = SearchHit(7, "g.md", "Gwarancja", "", "Gwarancja trwa 5 lat. Serwis 48 h.", 0.0, ())
+
+
+class StubMessages:
+    """Records the request and returns a canned Messages API response."""
+
+    def __init__(self, text: str, stop_reason: str = "end_turn") -> None:
+        self.requests: list[dict[str, Any]] = []
+        self._response = SimpleNamespace(stop_reason=stop_reason, content=[SimpleNamespace(type="text", text=text)])
+
+    def create(self, **request: Any) -> SimpleNamespace:
+        self.requests.append(request)
+        return self._response
+
+
+def stub_client(text: str, stop_reason: str = "end_turn") -> Any:
+    messages = StubMessages(text, stop_reason)
+    return SimpleNamespace(messages=messages, beta=SimpleNamespace(messages=messages))
+
+
+def test_extraction_schema_allows_only_ontology_types() -> None:
+    schema = extraction_schema(ONTOLOGY)
+
+    entity_types = schema["properties"]["entities"]["items"]["properties"]["type"]["enum"]
+    relation_types = schema["properties"]["relations"]["items"]["properties"]["relation"]["enum"]
+    assert {"Person", "Organization", "Product"} <= set(entity_types)
+    assert "worksFor (Person -> Organization)" in ontology_brief(ONTOLOGY)
+    assert "worksFor" in relation_types
+
+
+def test_model_output_is_mapped_back_to_iris() -> None:
+    data = {
+        "entities": [{"name": "Anna", "type": "Person"}, {"name": "X", "type": "Planet"}],
+        "relations": [{"subject": "Anna", "relation": "worksFor", "object": "Acme"}],
+    }
+
+    extraction = parse_extraction(data, ONTOLOGY)
+
+    assert extraction.entities[0].class_iri == f"{NS}Person"
+    assert extraction.entities[1].class_iri == "Planet"
+    assert extraction.relations[0].relation_iri == f"{NS}worksFor"
+
+
+def test_claude_extraction_sends_the_ontology_schema() -> None:
+    client = stub_client(json.dumps({"entities": [{"name": "Anna", "type": "Person"}], "relations": []}))
+    model = ClaudeLanguageModel("claude-haiku-5-5", "claude-opus-5-5", client)
+
+    extraction = model.extract("Anna pracuje.", ONTOLOGY)
+
+    request = client.messages.requests[0]
+    assert request["model"] == "claude-haiku-5-5"
+    assert request["output_config"]["format"]["schema"] == extraction_schema(ONTOLOGY)
+    assert "<fragment>" in request["messages"][0]["content"]
+    assert [e.name for e in extraction.entities] == ["Anna"]
+
+
+def test_claude_answer_cites_and_falls_back_on_refusal_server_side() -> None:
+    client = stub_client(json.dumps({"answer": "Pięć lat.", "citations": [7]}))
+    model = ClaudeLanguageModel("claude-haiku-5-5", "claude-opus-5-5", client)
+
+    draft = model.answer("Ile trwa gwarancja?", [HIT])
+
+    request = client.beta.messages.requests[0]
+    assert (request["model"], request["fallbacks"]) == ("claude-opus-5-5", "default")
+    assert '<source id="7"' in request["messages"][0]["content"]
+    assert (draft.text, draft.cited_chunk_ids) == ("Pięć lat.", (7,))
+
+
+@pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])
+def test_claude_incomplete_responses_are_errors(stop_reason: str) -> None:
+    model = ClaudeLanguageModel("a", "b", stub_client("{}", stop_reason))
+
+    with pytest.raises(RuntimeError):
+        model.extract("tekst", ONTOLOGY)
+
+
+def test_recorded_model_replays_recordings_and_falls_back_to_the_gazetteer() -> None:
+    model = RecordedLanguageModel(ROOT / "eval" / "recordings")
+
+    recorded = model.extract("Anna Kowalska pracuje dla Nordwind Sp. z o.o. jako dyrektor ds. jakości.", ONTOLOGY)
+    gazetteer = model.extract("Produkt spełnia wymagania GDPR i dyrektywy Ekoprojekt.", ONTOLOGY)
+
+    assert len(recorded.relations) == 1
+    assert sorted(e.name for e in gazetteer.entities) == ["Ekoprojekt", "RODO"]
+    assert model.answer("?", [HIT]).cited_chunk_ids == (7,)
+    assert model.answer("?", []).cited_chunk_ids == ()
+
+
+def test_without_a_model_extraction_is_empty_and_answers_are_refused() -> None:
+    assert NoLanguageModel().extract("x", ONTOLOGY).entities == ()
+    with pytest.raises(RuntimeError, match="LLM_PROVIDER"):
+        NoLanguageModel().answer("?", [HIT])
+
+
+def test_openai_compatible_embedder_orders_vectors_and_checks_dimensions() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["Authorization"] == "Bearer key"
+        return httpx.Response(
+            200, json={"data": [{"index": 1, "embedding": [0, 1]}, {"index": 0, "embedding": [1, 0]}]}
+        )
+
+    client = httpx.Client(base_url="http://embed", transport=httpx.MockTransport(handler))
+    embedder = OpenAICompatibleEmbedder(EmbeddingSpace("s", "m", 2), "http://embed", "key", client)
+    wrong = OpenAICompatibleEmbedder(EmbeddingSpace("s", "m", 3), "http://embed", "key", client)
+
+    assert embedder.embed(["a", "b"]) == [[1.0, 0.0], [0.0, 1.0]]
+    assert embedder.embed([]) == []
+    with pytest.raises(ValueError, match="dimension"):
+        wrong.embed(["a", "b"])
+
+
+def test_connectors_stay_inside_their_boundaries(tmp_path: Path) -> None:
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "a.md").write_text("# A", "utf-8")
+    files = FilesystemConnector(tmp_path)
+    web = HttpConnector(
+        httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(200, text="<p>x</p>", headers={"content-type": "text/html; charset=utf-8"})
+            )
+        )
+    )
+
+    assert [d.uri for d in files.fetch({"path": "docs"})] == ["a.md"]
+    with pytest.raises(ValueError, match="outside"):
+        list(files.fetch({"path": "../.."}))
+    with pytest.raises(FileNotFoundError):
+        list(files.fetch({"path": "missing"}))
+    assert [d.media_type for d in web.fetch({"urls": ["https://example.org/a"]})] == ["text/html"]
+    with pytest.raises(ValueError, match="http"):
+        list(web.fetch({"urls": ["file:///etc/passwd"]}))
+
+
+def test_mcp_tools_answer_from_the_knowledge_base(kb: Container) -> None:
+    server = create_server(kb)
+
+    async def call(name: str, arguments: dict[str, Any]) -> str:
+        return json.dumps((await server.call_tool(name, arguments)).model_dump(), ensure_ascii=False)
+
+    assert "gwarancja.md" in asyncio.run(call("search", {"query": "gwarancja pompy ciepła"}))
+    assert "Anna Kowalska" in asyncio.run(call("expand_entity", {"query": "Anna Kowalska", "hops": 1}))
+    assert '"grounded": true' in asyncio.run(call("answer", {"question": "Ile trwa gwarancja?"}))
+    assert "worksFor" in asyncio.run(call("ontology", {}))
+    assert "[]" in asyncio.run(call("path_between", {"from_entity_id": -1, "to_entity_id": -2}))
+
+
+def test_cli_checks_ontology_runs_eval_and_rebuilds_the_graph(
+    kb: Container, database_url: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("DATABASE_URL", database_url)
+    monkeypatch.setenv("LLM_PROVIDER", "recorded")
+
+    assert main(["ontology", "lint"]) == 0
+    assert main(["migrate"]) == 0
+    assert main(["eval"]) == 0, capsys.readouterr().out
+    assert main(["ontology", "validate"]) == 0
+    assert main(["graph-rebuild"]) == 0
+    assert main(["worker", "--once"]) == 0
+    assert "recall@" in capsys.readouterr().out
