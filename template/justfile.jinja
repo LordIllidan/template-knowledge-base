@@ -121,14 +121,16 @@ mutation:
     uv run mutmut run
     uv run mutmut results
 
-# Kubernetes manifests (deploy/): kustomize build of every overlay, validated against the Kubernetes schemas
-# (needs Docker; the security workflow runs the same check). Runbook: docs/references/operations.md
+# Kubernetes manifests: kustomize build of deploy/overlays/* + kubeconform (Docker; docs/references/operations.md)
 deploy-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    for overlay in dev prod; do
+    export MSYS_NO_PATHCONV=1  # Git Bash on Windows: pass container paths through unchanged
+    here="$(pwd -W 2>/dev/null || pwd)"
+    for overlay in deploy/overlays/*/; do
+      overlay="$(basename "$overlay")"
       echo "deploy/overlays/$overlay"
-      docker run --rm -v "$(pwd)/deploy:/deploy:ro" {{kustomize_image}} build "/deploy/overlays/$overlay" \
+      docker run --rm -v "$here/deploy:/deploy:ro" {{kustomize_image}} build "/deploy/overlays/$overlay" \
         | docker run --rm -i {{kubeconform_image}} -strict -summary -kubernetes-version {{kubernetes_version}} -
     done
 
