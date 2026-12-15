@@ -7,12 +7,14 @@ from datetime import date
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from kb.api import schemas
 from kb.api.auth import ADMIN, CURATE, READ, Authenticator, require
 from kb.application.curation import CurationConflictError
 from kb.application.guard import RateLimited
+from kb.application.webhooks import verify_webhook
 from kb.application.worker import SYNC_SOURCE
 from kb.bootstrap import Container
 from kb.domain.model import Principal
@@ -135,6 +137,23 @@ def create_app(container: Container, authenticator: Authenticator | None = None)
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown source {source_id}")
         audit(principal.subject, "sync", source_id)
         container.queue.enqueue(SYNC_SOURCE, {"source_id": source_id}, dedupe_key=source_id)
+        return schemas.SyncAccepted(source_id=source_id)
+
+    @app.post("/api/sources/{source_id}/webhook", tags=["sources"], status_code=status.HTTP_202_ACCEPTED)
+    async def webhook(source_id: str, request: Request) -> schemas.SyncAccepted:
+        """Push from the source system (GitHub, GitLab, Confluence): a signed request queues a sync. Only for
+        sources with `webhook: true`; authenticated by the signature (WEBHOOK_SECRET), not a bearer token."""
+        source = next((s for s in container.sources.sources if s.id == source_id and s.webhook), None)
+        if source is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"no webhook for source {source_id}")
+        body = await request.body()
+        secret = container.settings.webhook_secret.get_secret_value()
+        if not verify_webhook(secret, body, {k.lower(): v for k, v in request.headers.items()}):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid webhook signature")
+        caller = f"webhook:{source_id}"
+        await run_in_threadpool(container.guard.admit, caller, "write")
+        await run_in_threadpool(audit, caller, "webhook", source_id)
+        await run_in_threadpool(container.queue.enqueue, SYNC_SOURCE, {"source_id": source_id}, source_id)
         return schemas.SyncAccepted(source_id=source_id)
 
     _curation_routes(app, container, Annotated[Principal, limited(CURATE, "write")], audit)

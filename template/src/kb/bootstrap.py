@@ -29,6 +29,7 @@ from kb.application.usage import UsageMeter
 from kb.application.worker import Worker
 from kb.domain.ontology import Ontology
 from kb.infrastructure.clock import SystemClock
+from kb.infrastructure.cloud_connectors import ConfluenceConnector, S3Connector, SharePointConnector
 from kb.infrastructure.communities import LouvainDetector
 from kb.infrastructure.connectors import FilesystemConnector, GitConnector, HttpConnector
 from kb.infrastructure.db import Database
@@ -45,7 +46,7 @@ from kb.infrastructure.llm import (
     TitleContextualizer,
 )
 from kb.infrastructure.ontology_rdf import load_ontology
-from kb.infrastructure.parsers import DefaultParser
+from kb.infrastructure.parsers import DefaultParser, DoclingServeOcr
 from kb.infrastructure.postgres import PostgresStore
 from kb.infrastructure.queue import PostgresJobQueue
 from kb.infrastructure.rerankers import ClaudeReranker, HttpReranker
@@ -158,11 +159,18 @@ def build(
         store,
         graph,
         embedder,
-        DefaultParser(),
+        DefaultParser(DoclingServeOcr(settings.ocr_url, settings.ocr_convert_path) if settings.ocr_url else None),
         {
             "filesystem": FilesystemConnector(settings.ingest_root),
             "http": HttpConnector(),
             "git": GitConnector(settings.git_username, settings.git_token.get_secret_value()),
+            "confluence": ConfluenceConnector(settings.confluence_user, settings.confluence_token.get_secret_value()),
+            "s3": S3Connector(),
+            "sharepoint": SharePointConnector(
+                settings.sharepoint_tenant_id,
+                settings.sharepoint_client_id,
+                settings.sharepoint_client_secret.get_secret_value(),
+            ),
         },
         queue,
         make_contextualizer(settings, usage),

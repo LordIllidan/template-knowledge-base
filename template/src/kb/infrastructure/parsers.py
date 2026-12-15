@@ -9,6 +9,7 @@ from html.parser import HTMLParser
 from typing import Any, ClassVar
 
 import docx
+import httpx
 import openpyxl
 import pptx
 from docx.table import Table as DocxTable
@@ -165,6 +166,24 @@ def _parse_pdf(content: bytes, name: str) -> tuple[str, str]:
     return title, text
 
 
+class DoclingServeOcr:
+    """Markdown of a scanned document from a docling-serve instance (OCR, layout, tables). Self-hosted, so
+    documents stay inside the deployment."""
+
+    def __init__(self, base_url: str, convert_path: str = "/v1/convert/file", client: httpx.Client | None = None):
+        self._url = base_url.rstrip("/") + convert_path
+        self._client = client or httpx.Client(timeout=600.0)
+
+    def __call__(self, content: bytes, name: str) -> str:
+        response = self._client.post(
+            self._url,
+            files={"files": (name, content, "application/pdf")},
+            data={"to_formats": "md", "do_ocr": "true"},
+        )
+        response.raise_for_status()
+        return str(response.json()["document"]["md_content"]).strip()
+
+
 _BINARY: dict[str, Callable[[bytes, str], tuple[str, str]]] = {
     "application/pdf": _parse_pdf,
     DOCX: _parse_docx,
@@ -174,10 +193,17 @@ _BINARY: dict[str, Callable[[bytes, str], tuple[str, str]]] = {
 
 
 class DefaultParser:
+    """`ocr`: called for PDFs without a text layer (scans); without it they become empty documents."""
+
+    def __init__(self, ocr: Callable[[bytes, str], str] | None = None) -> None:
+        self._ocr = ocr
+
     def parse(self, raw: RawDocument) -> ParsedDocument:
         name = raw.uri.rstrip("/").rsplit("/", 1)[-1] or raw.uri
         if converter := _BINARY.get(raw.media_type):
             title, text = converter(raw.content, name)
+            if not text and raw.media_type == "application/pdf" and self._ocr is not None:
+                text = self._ocr(raw.content, name)
             return ParsedDocument(raw.uri, title, text, raw.acl)
         decoded = raw.content.decode("utf-8", errors="replace")
         if raw.media_type in {"text/html", "application/xhtml+xml"}:

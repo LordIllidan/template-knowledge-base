@@ -33,6 +33,19 @@ class Settings(BaseSettings):
     embedding_send_dimensions: bool = False
     embedding_batch_size: int = Field(default=128, ge=1, le=2048)
 
+    # Confluence sources (Cloud): account e-mail and API token. SharePoint sources: Entra app (client
+    # credentials) with read access to the sites.
+    confluence_user: str = ""
+    confluence_token: SecretStr = SecretStr("")
+    sharepoint_tenant_id: str = ""
+    sharepoint_client_id: str = ""
+    sharepoint_client_secret: SecretStr = SecretStr("")
+    # Webhooks (sources with `webhook: true`): shared secret of the sending system (GitHub/GitLab/Confluence).
+    webhook_secret: SecretStr = SecretStr("")
+    # OCR of scanned PDFs (no text layer) through a docling-serve instance; empty = scans stay empty.
+    ocr_url: str = ""
+    ocr_convert_path: str = "/v1/convert/file"
+
     # Git sources: token for private repositories over https (basic auth), e.g. a fine-grained read-only
     # GitHub token (username x-access-token) or a GitLab deploy token (username oauth2 or the token name).
     git_username: str = "x-access-token"

@@ -52,6 +52,8 @@ def test_infrastructure_does_not_depend_on_delivery() -> None:
         "dulwich",
         "networkx",
         "opentelemetry",
+        "boto3",
+        "mypy_boto3_s3",
     }
     assert violations("kb.infrastructure", allowed, ("kb.domain", "kb.application", "kb.infrastructure")) == []
 
@@ -75,7 +77,14 @@ def test_each_external_system_has_one_adapter() -> None:
         "dulwich": {"kb.infrastructure.connectors"},
         "networkx": {"kb.infrastructure.communities"},
         "opentelemetry": {"kb.infrastructure.telemetry"},
-        "httpx": {"kb.infrastructure.connectors", "kb.infrastructure.embedders", "kb.infrastructure.rerankers"},
+        "httpx": {
+            "kb.infrastructure.connectors",
+            "kb.infrastructure.cloud_connectors",
+            "kb.infrastructure.embedders",
+            "kb.infrastructure.rerankers",
+            "kb.infrastructure.parsers",
+        },
+        "boto3": {"kb.infrastructure.cloud_connectors"},
         "psycopg": {
             "kb.infrastructure.db",
             "kb.infrastructure.postgres",

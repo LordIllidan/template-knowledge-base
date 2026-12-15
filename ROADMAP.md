@@ -105,11 +105,12 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 ## Etap 4: rozszerzenia (P4)
 
 ### 4.1 Konektory i formaty
-- [ ] Confluence (REST v2: space, strony jako storage HTML, ograniczenia -> ACL).
-- [ ] S3 / MinIO (bucket + prefiks, ETag jako skrót zmian).
-- [ ] SharePoint / OneDrive (Microsoft Graph, client credentials, uprawnienia -> ACL).
-- [ ] Webhook `POST /api/sources/{id}/webhook` z HMAC (GitHub/GitLab push, Confluence) -> sync natychmiast.
-- [ ] OCR skanów: opcjonalny extra `ocr` (docling), parser rejestrowany tylko gdy zainstalowany.
+- [x] Confluence (REST v2: space, strony jako storage HTML; ACL ze `sources.yaml`, ograniczenia stron nie
+      są mapowane).
+- [x] S3 / MinIO (bucket + prefiks; zmiany wykrywa skrót treści jak w innych konektorach).
+- [x] SharePoint / OneDrive (Microsoft Graph, client credentials; ACL ze `sources.yaml`).
+- [x] Webhook `POST /api/sources/{id}/webhook` z HMAC (GitHub/GitLab push, Confluence) -> sync natychmiast.
+- [x] OCR skanów: docling-serve po HTTP (`OCR_URL`), bez ciężkich zależności w obrazie.
 
 ### 4.2 UI
 - [ ] Decyzja właściciela: remote `angular-mf` generowany osobno vs. przykładowy remote w tym szablonie.

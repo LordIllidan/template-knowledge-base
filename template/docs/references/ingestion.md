@@ -19,6 +19,9 @@ The file is validated at startup and by `just ontology` (profiles against the on
 |---|---|---|---|
 | `filesystem` | files under `path` matching `glob` (default `**/*.md`) | `INGEST_ROOT`; symlinks skipped | none |
 | `http` | the listed `urls` | http(s) only, no redirects | none |
+| `confluence` | pages of space `space` at `url` (Confluence Cloud REST v2), as HTML with the title | https only | `CONFLUENCE_USER` (e-mail) + `CONFLUENCE_TOKEN` (API token) |
+| `s3` | objects of `bucket` under `prefix` matching `glob` (default `**/*`); `endpoint` for MinIO/Ceph/R2, `region` | the bucket and prefix | standard AWS chain (`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, role, profile), read-only policy |
+| `sharepoint` | files of library `drive` (default Documents) of `site` (`host:/sites/name`) under `path`, folders recursively | the library and folder | Entra app, client credentials: `SHAREPOINT_TENANT_ID`, `SHAREPOINT_CLIENT_ID`, `SHAREPOINT_CLIENT_SECRET` (Sites.Selected) |
 | `git` | files of `ref` (branch or tag) under `path` matching `glob` | https only; shallow bare clone per sync into a temporary directory, blobs read from the commit (no checkout: no symlinks, submodules or line-ending conversion) | `GIT_TOKEN` (+ `GIT_USERNAME`, default `x-access-token` for GitHub; `oauth2` for GitLab) as HTTP basic auth, read-only |
 
 Every file is converted to Markdown before chunking (`infrastructure/parsers.py`), by media type from the
@@ -33,7 +36,19 @@ file extension (`media_type_of`) or the HTTP `Content-Type`:
 | PowerPoint `.pptx` | `## Slajd N: title` per slide, text boxes, tables, speaker notes |
 | Excel `.xlsx` | `## Arkusz name` per sheet as a Markdown table (cell values, first row as header), first 2000 rows |
 
-Files above 20 MB are skipped.
+Files above 20 MB are skipped. Permissions of the source systems are not mapped to document ACLs: set the
+source's `acl`, and split a system into several sources when parts of it have different readers.
+
+Scanned PDFs (no text layer) are sent to a self-hosted docling-serve (`OCR_URL`, path `OCR_CONVERT_PATH`,
+default `/v1/convert/file`: check it against your docling-serve version); without it they become empty
+documents.
+
+## Webhooks
+
+A source with `webhook: true` accepts `POST /api/sources/<id>/webhook` from the source system: GitHub and
+Atlassian sign the body (`X-Hub-Signature-256`, HMAC-SHA256 with `WEBHOOK_SECRET`), GitLab sends the secret
+(`X-Gitlab-Token`). A valid request queues a sync at once (rate limited as `webhook:<id>`, audited); the
+schedule stays as a fallback for missed events. Invalid signature: 401; other sources: 404.
 
 ## Contextual chunks
 

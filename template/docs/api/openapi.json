@@ -1273,6 +1273,49 @@
         ]
       }
     },
+    "/api/sources/{source_id}/webhook": {
+      "post": {
+        "description": "Push from the source system (GitHub, GitLab, Confluence): a signed request queues a sync. Only for\nsources with `webhook: true`; authenticated by the signature (WEBHOOK_SECRET), not a bearer token.",
+        "operationId": "webhook_api_sources__source_id__webhook_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source_id",
+            "required": true,
+            "schema": {
+              "title": "Source Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Webhook",
+        "tags": [
+          "sources"
+        ]
+      }
+    },
     "/healthz/live": {
       "get": {
         "operationId": "live_healthz_live_get",
