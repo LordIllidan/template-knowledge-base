@@ -59,12 +59,15 @@ class AgeGraphIndex:
                 self._cypher(
                     connection,
                     "MATCH (a:Entity {key: $s}), (b:Entity {key: $o}) "
-                    "MERGE (a)-[r:Relation {key: $key}]->(b) SET r.type = $type RETURN r.key",
+                    "MERGE (a)-[r:Relation {key: $key}]->(b) SET r.type = $type, r.valid_from = $from, "
+                    "r.valid_to = $to RETURN r.key",
                     {
                         "s": relation.subject_id,
                         "o": relation.object_id,
                         "key": relation.id,
                         "type": relation.relation_iri,
+                        "from": relation.valid_from.isoformat() if relation.valid_from else None,
+                        "to": relation.valid_to.isoformat() if relation.valid_to else None,
                     },
                 )
 

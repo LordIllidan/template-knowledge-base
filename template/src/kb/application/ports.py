@@ -3,7 +3,7 @@ in-memory fakes in tests/unit/fakes.py."""
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Protocol
 
 from kb.domain.model import (
@@ -244,7 +244,14 @@ class KnowledgeStore(Protocol):
         the flag says whether it was created."""
         ...
 
-    def upsert_relation(self, relation_iri: str, subject_id: int, object_id: int) -> int: ...
+    def upsert_relation(
+        self,
+        relation_iri: str,
+        subject_id: int,
+        object_id: int,
+        valid_from: date | None = None,
+        valid_to: date | None = None,
+    ) -> int: ...
 
     def add_evidence(
         self, chunk_id: int, extractor: str, entity_ids: Sequence[int], relation_ids: Sequence[int]

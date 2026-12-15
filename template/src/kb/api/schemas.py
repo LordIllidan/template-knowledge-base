@@ -1,5 +1,7 @@
 """Request and response bodies of the HTTP API (the contract in docs/api/openapi.json)."""
 
+from datetime import date
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from kb.domain.model import Answer, EntityView, MergeCandidate, RejectedFact, RelationView, SearchHit, Subgraph
@@ -21,6 +23,7 @@ class ExpandRequest(_Body):
     hops: int = Field(default=2, ge=1, le=3)
     relations: list[str] = Field(default_factory=list, description="Relation IRIs to follow (empty = all)")
     limit: int = Field(default=50, ge=1, le=200)
+    as_of: date | None = Field(default=None, description="Only relations valid on this day (temporal relations)")
 
 
 class AnswerRequest(_Body):
@@ -66,6 +69,8 @@ class Relation(BaseModel):
     subject_id: int
     object_id: int
     evidence_chunk_ids: list[int]
+    valid_from: date | None = None
+    valid_to: date | None = None
 
     @classmethod
     def of(cls, relation: RelationView) -> "Relation":
@@ -75,6 +80,8 @@ class Relation(BaseModel):
             subject_id=relation.subject_id,
             object_id=relation.object_id,
             evidence_chunk_ids=list(relation.evidence_chunk_ids),
+            valid_from=relation.valid_from,
+            valid_to=relation.valid_to,
         )
 
 

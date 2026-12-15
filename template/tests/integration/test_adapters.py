@@ -3,6 +3,7 @@ embeddings over HTTP, connectors, the MCP server and the CLI."""
 
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,6 +28,7 @@ from kb.infrastructure.llm import (
     extraction_schema,
     ontology_brief,
     parse_extraction,
+    parse_partial_date,
 )
 from kb.infrastructure.ontology_rdf import load_ontology
 from kb.infrastructure.rerankers import ClaudeReranker, HttpReranker
@@ -65,8 +67,20 @@ def test_extraction_schema_allows_only_ontology_types() -> None:
     entity_types = schema["properties"]["entities"]["items"]["properties"]["type"]["enum"]
     relation_types = schema["properties"]["relations"]["items"]["properties"]["relation"]["enum"]
     assert {"Person", "Organization", "Product"} <= set(entity_types)
-    assert "worksFor (Person -> Organization)" in ontology_brief(ONTOLOGY)
+    assert "worksFor (Person -> Organization, dated)" in ontology_brief(ONTOLOGY)
     assert "worksFor" in relation_types
+
+
+def test_partial_dates_become_period_bounds() -> None:
+    assert parse_partial_date("2019") == date(2019, 1, 1)
+    assert parse_partial_date("2019", end=True) == date(2019, 12, 31)
+    assert parse_partial_date("2019-02", end=True) == date(2019, 2, 28)
+    assert parse_partial_date("2019-12", end=True) == date(2019, 12, 31)
+    assert parse_partial_date("2019-05-14") == date(2019, 5, 14)
+    assert parse_partial_date("wczoraj") is None
+    assert parse_partial_date(None) is None
+    data = {"relations": [{"subject": "A", "relation": "worksFor", "object": "B", "valid_from": "2020-03"}]}
+    assert parse_extraction(data, ONTOLOGY).relations[0].valid_from == date(2020, 3, 1)
 
 
 def test_model_output_is_mapped_back_to_iris() -> None:

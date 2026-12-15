@@ -4,7 +4,7 @@ the real adapters."""
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -337,11 +337,21 @@ class InMemoryKnowledgeBase:
         self.entities_by_id[new.id] = new
         return new.id, True
 
-    def upsert_relation(self, relation_iri: str, subject_id: int, object_id: int) -> int:
+    def upsert_relation(
+        self,
+        relation_iri: str,
+        subject_id: int,
+        object_id: int,
+        valid_from: date | None = None,
+        valid_to: date | None = None,
+    ) -> int:
         for r in self.relations.values():
             if (r.relation_iri, r.subject_id, r.object_id) == (relation_iri, subject_id, object_id):
+                self.relations[r.id] = replace(
+                    r, valid_from=valid_from or r.valid_from, valid_to=valid_to or r.valid_to
+                )
                 return r.id
-        new = RelationView(self._next(), relation_iri, subject_id, object_id)
+        new = RelationView(self._next(), relation_iri, subject_id, object_id, (), valid_from, valid_to)
         self.relations[new.id] = new
         return new.id
 

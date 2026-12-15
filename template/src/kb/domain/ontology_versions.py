@@ -25,6 +25,7 @@ def fingerprint(ontology: Ontology) -> str:
                 r.symmetric,
                 r.transitive,
                 local_name(r.inverse) if r.inverse else "",
+                r.temporal,
             ]
             for r in ontology.relations.values()
         ),

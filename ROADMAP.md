@@ -59,10 +59,11 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 - [x] Bramka CI: zmiana struktury (odcisk) bez wpisu w `ontology/CHANGELOG.md` = czerwone.
 
 ### 2.3 Fakty w czasie
-- [ ] Ontologia: adnotacja `kb:temporal true` na relacjach z okresem ważności.
-- [ ] Ekstrakcja: opcjonalne `valid_from` / `valid_to` (ISO 8601) dla takich relacji.
-- [ ] Migracja: kolumny w `relation`, właściwości krawędzi AGE.
-- [ ] API/MCP: parametr `as_of` w expand / paths / search (relacje nieważne w dniu X pominięte).
+- [x] Ontologia: adnotacja `kb:temporal true` na relacjach z okresem ważności.
+- [x] Ekstrakcja: opcjonalne `valid_from` / `valid_to` (ISO 8601) dla takich relacji.
+- [x] Migracja: kolumny w `relation`, właściwości krawędzi AGE.
+- [x] API/MCP: parametr `as_of` w expand / paths (relacje nieważne w dniu X pominięte; wyszukiwanie
+      tekstowe dotyczy dokumentów, nie faktów, więc bez `as_of`).
 
 ### 2.4 Pytania globalne (społeczności grafu)
 - [ ] Wykrywanie społeczności: Leiden/Louvain na grafie relacji (`networkx` **[domyślnie]**), job workera

@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +41,9 @@ class ExtractedRelation:
     subject: str
     relation_iri: str
     object: str
+    # Validity period of temporal relations (ontology: kbs:temporal), ISO dates; None = unknown/open.
+    valid_from: date | None = None
+    valid_to: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +95,12 @@ class RelationView:
     subject_id: int
     object_id: int
     evidence_chunk_ids: tuple[int, ...] = ()
+    valid_from: date | None = None
+    valid_to: date | None = None
+
+    def valid_on(self, day: date) -> bool:
+        """True unless the relation is known to start after or end before `day`."""
+        return (self.valid_from is None or self.valid_from <= day) and (self.valid_to is None or day <= self.valid_to)
 
 
 @dataclass(frozen=True, slots=True)

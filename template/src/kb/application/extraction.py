@@ -78,7 +78,11 @@ class ExtractionService:
 
         relation_ids = [
             self._knowledge.upsert_relation(
-                fact.relation_iri, entity_ids[normalize_label(fact.subject)], entity_ids[normalize_label(fact.object)]
+                fact.relation_iri,
+                entity_ids[normalize_label(fact.subject)],
+                entity_ids[normalize_label(fact.object)],
+                fact.valid_from,
+                fact.valid_to,
             )
             for fact in checked.relations
         ]

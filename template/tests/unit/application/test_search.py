@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 
 from kb.application.search import SearchService
@@ -154,3 +156,23 @@ def test_reranker_sees_only_chunks_the_caller_may_read() -> None:
 
     assert [h.document_uri for h in hits] == ["publiczny.md"]
     assert all("2027" not in passage for passage in reranker.seen)
+
+
+def test_as_of_keeps_only_relations_valid_that_day() -> None:
+    setup = Setup()
+    chunk = setup.document("zespol.md", "Anna pracowała w Acme w latach 2019-2021, od 2023 w Beta.")
+    s, _ = setup.store.resolve_entity("Anna", f"{NS}Person", None)
+    acme, _ = setup.store.resolve_entity("Acme", f"{NS}Organization", None)
+    beta, _ = setup.store.resolve_entity("Beta", f"{NS}Organization", None)
+    past = setup.store.upsert_relation(f"{NS}worksFor", s, acme, date(2019, 1, 1), date(2021, 12, 31))
+    now = setup.store.upsert_relation(f"{NS}worksFor", s, beta, date(2023, 1, 1))
+    setup.store.add_evidence(chunk, "x", [s, acme, beta], [past, now])
+    setup.graph.upsert([s, acme, beta], setup.store.relation_endpoints([past, now]))
+
+    in_2020 = setup.service.expand(EVERYONE, entity_ids=[s], hops=1, as_of=date(2020, 6, 1))
+    in_2024 = setup.service.paths(EVERYONE, s, beta, as_of=date(2024, 1, 1))
+    always = setup.service.expand(EVERYONE, entity_ids=[s], hops=1)
+
+    assert [r.id for r in in_2020.relations] == [past]
+    assert [[r.id for r in g.relations] for g in in_2024] == [[now]]
+    assert {r.id for r in always.relations} == {past, now}

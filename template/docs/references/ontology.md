@@ -65,3 +65,17 @@ The stored facts were extracted with some version of the ontology; changing it m
   - the AGE projection is rebuilt and the new snapshot (`ontology_snapshot`) recorded. The first run only
     records the baseline.
 - Added types need no migration; bump `EXTRACTOR_VERSION` to re-extract existing documents with them.
+
+## Temporal relations
+
+Some facts hold for a period: employment, partnership. Mark such a relation `kbs:temporal true`
+(`@prefix kbs: <urn:kb:schema#>`); the fingerprint changes, so it needs a changelog entry.
+
+- Extraction may give `valid_from` / `valid_to` (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`: a year or month becomes its
+  first day as a start, its last day as an end). Dates on other relations are ignored; a period ending before
+  it starts is rejected.
+- One stored relation per (type, subject, object): a later extraction stating a bound overrides that bound.
+  A fact that was true twice (left and came back) keeps one period; model it as two relations if it matters.
+- `as_of` (API `/api/graph/expand`, `/api/graph/paths`, MCP `expand_entity`) keeps only relations valid that
+  day; unknown bounds count as open. Relations without dates are always included.
+

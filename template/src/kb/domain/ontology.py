@@ -8,7 +8,7 @@ narrower concepts (`expansion_terms`), and `lint` keeps the ontology itself comp
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from kb.domain.model import CheckedExtraction, ExtractedEntity, ExtractedRelation, Extraction, Rejection
 from kb.domain.text import normalize_label, phrase_key
@@ -40,6 +40,8 @@ class OntologyRelation:
     symmetric: bool = False
     transitive: bool = False
     inverse: str | None = None
+    # Facts of this relation hold for a period (employment, partnership): extraction may date them.
+    temporal: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,12 +181,18 @@ class Ontology:
                 rejections.append(Rejection(described, f"unknown relation {fact.relation_iri}", source))
             elif subject is None or obj is None:
                 rejections.append(Rejection(described, "subject and object must be extracted entities", source))
+            elif relation.temporal and fact.valid_from and fact.valid_to and fact.valid_from > fact.valid_to:
+                rejections.append(Rejection(described, "valid_from is after valid_to", source))
             elif self._fits(relation, subject, obj):
                 key = (normalize_label(subject.name), relation.iri, normalize_label(obj.name))
-                relations.setdefault(key, ExtractedRelation(subject.name, relation.iri, obj.name))
+                relations.setdefault(
+                    key, self._dated(relation, ExtractedRelation(subject.name, relation.iri, obj.name), fact)
+                )
             elif relation.symmetric and self._fits(relation, obj, subject):
                 key = (normalize_label(obj.name), relation.iri, normalize_label(subject.name))
-                relations.setdefault(key, ExtractedRelation(obj.name, relation.iri, subject.name))
+                relations.setdefault(
+                    key, self._dated(relation, ExtractedRelation(obj.name, relation.iri, subject.name), fact)
+                )
             else:
                 rejections.append(
                     Rejection(
@@ -196,6 +204,13 @@ class Ontology:
                     )
                 )
         return CheckedExtraction(tuple(entities.values()), tuple(relations.values()), tuple(rejections))
+
+    @staticmethod
+    def _dated(relation: OntologyRelation, accepted: ExtractedRelation, fact: ExtractedRelation) -> ExtractedRelation:
+        """Dates only for temporal relations (a model dating anything else is ignored)."""
+        if not relation.temporal:
+            return accepted
+        return replace(accepted, valid_from=fact.valid_from, valid_to=fact.valid_to)
 
     def _fits(self, relation: OntologyRelation, subject: ExtractedEntity, obj: ExtractedEntity) -> bool:
         return self.is_a(subject.class_iri, relation.domain) and self.is_a(obj.class_iri, relation.range)

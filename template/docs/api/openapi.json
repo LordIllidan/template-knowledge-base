@@ -99,6 +99,19 @@
       "ExpandRequest": {
         "additionalProperties": false,
         "properties": {
+          "as_of": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only relations valid on this day (temporal relations)",
+            "title": "As Of"
+          },
           "entity_ids": {
             "items": {
               "type": "integer"
@@ -439,6 +452,30 @@
           "subject_id": {
             "title": "Subject Id",
             "type": "integer"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From"
+          },
+          "valid_to": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid To"
           }
         },
         "required": [
@@ -1012,7 +1049,7 @@
     },
     "/api/graph/paths": {
       "get": {
-        "description": "How two entities are connected, shortest paths first.",
+        "description": "How two entities are connected, shortest paths first (with `as_of`: only relations valid that day).",
         "operationId": "paths_api_graph_paths_get",
         "parameters": [
           {
@@ -1043,6 +1080,23 @@
               "minimum": 1,
               "title": "Max Hops",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "as_of",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "As Of"
             }
           }
         ],

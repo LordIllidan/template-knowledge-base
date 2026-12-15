@@ -2,6 +2,7 @@
 (comma-separated), set by whoever launches the server for a given agent."""
 
 import os
+from datetime import date
 from typing import Any
 
 from mcp.server import MCPServer
@@ -31,6 +32,8 @@ def _subgraph(container: Container, graph: Subgraph) -> dict[str, Any]:
                 "relation": container.ontology.label(r.relation_iri),
                 "object": names.get(r.object_id, r.object_id),
                 "evidence": list(r.evidence_chunk_ids),
+                **({"valid_from": r.valid_from.isoformat()} if r.valid_from else {}),
+                **({"valid_to": r.valid_to.isoformat()} if r.valid_to else {}),
             }
             for r in graph.relations
         ],
@@ -52,10 +55,13 @@ def create_server(container: Container) -> MCPServer:
         return [_hit(h) for h in container.search.hybrid(query, principal, min(max(k, 1), 30))]
 
     @server.tool()
-    def expand_entity(query: str = "", entity_ids: list[int] | None = None, hops: int = 2) -> dict[str, Any]:
+    def expand_entity(
+        query: str = "", entity_ids: list[int] | None = None, hops: int = 2, as_of: str = ""
+    ) -> dict[str, Any]:
         """Facts around the entities named in `query` (or the given entity ids), up to `hops` relations away,
-        each with the fragments that prove it."""
-        graph = container.search.expand(principal, query, entity_ids or [], min(max(hops, 1), 3))
+        each with the fragments that prove it. `as_of` (YYYY-MM-DD): only relations valid on that day."""
+        day = date.fromisoformat(as_of) if as_of else None
+        graph = container.search.expand(principal, query, entity_ids or [], min(max(hops, 1), 3), as_of=day)
         return _subgraph(container, graph)
 
     @server.tool()

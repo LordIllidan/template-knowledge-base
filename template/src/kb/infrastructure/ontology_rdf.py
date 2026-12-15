@@ -13,6 +13,8 @@ from kb.domain.ontology import Concept, Ontology, OntologyClass, OntologyRelatio
 
 VANN = Namespace("http://purl.org/vocab/vann/")
 DCTERMS = Namespace("http://purl.org/dc/terms/")
+# Template annotations (not a published vocabulary): kbs:temporal true marks relations with validity periods.
+KBS = Namespace("urn:kb:schema#")
 SH = Namespace("http://www.w3.org/ns/shacl#")
 ENTITY = "urn:kb:entity:"
 
@@ -81,6 +83,7 @@ def load_ontology(directory: Path) -> Ontology:
             symmetric=(s, RDF.type, OWL.SymmetricProperty) in graph,
             transitive=(s, RDF.type, OWL.TransitiveProperty) in graph,
             inverse=inverse[0] if inverse else None,
+            temporal=any(str(o).lower() == "true" for o in graph.objects(s, KBS.temporal)),
         )
 
     concepts: dict[str, Concept] = {}

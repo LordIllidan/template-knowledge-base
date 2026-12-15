@@ -17,6 +17,7 @@ Every Claude response's token usage goes to the `UsageMeter` (eval cost, metrics
 import hashlib
 import json
 from collections.abc import Sequence
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +100,8 @@ def extraction_schema(ontology: Ontology) -> dict[str, Any]:
                         "subject": {"type": "string"},
                         "relation": {"type": "string", "enum": relations or ["none"]},
                         "object": {"type": "string"},
+                        "valid_from": {"type": "string", "description": "YYYY, YYYY-MM or YYYY-MM-DD, if stated"},
+                        "valid_to": {"type": "string", "description": "YYYY, YYYY-MM or YYYY-MM-DD, if stated"},
                     },
                     "required": ["subject", "relation", "object"],
                     "additionalProperties": False,
@@ -114,9 +117,10 @@ def ontology_brief(ontology: Ontology) -> str:
     """Types and relations with definitions, for the prompt (the schema only carries names)."""
     lines = ["Entity types:"]
     lines += [f"- {local_name(c.iri)}: {c.definition}" for c in ontology.classes.values()]
-    lines.append("Relation types (subject type -> object type):")
+    lines.append("Relation types (subject type -> object type; dated: give valid_from/valid_to when stated):")
     lines += [
-        f"- {local_name(r.iri)} ({local_name(r.domain)} -> {local_name(r.range)}): {r.definition}"
+        f"- {local_name(r.iri)} ({local_name(r.domain)} -> {local_name(r.range)}"
+        f"{', dated' if r.temporal else ''}): {r.definition}"
         for r in ontology.relations.values()
     ]
     return "\n".join(lines)
@@ -130,10 +134,35 @@ def parse_extraction(data: dict[str, Any], ontology: Ontology) -> Extraction:
         ExtractedEntity(str(e["name"]), classes.get(str(e["type"]), str(e["type"]))) for e in data.get("entities", [])
     )
     facts = tuple(
-        ExtractedRelation(str(r["subject"]), relations.get(str(r["relation"]), str(r["relation"])), str(r["object"]))
+        ExtractedRelation(
+            str(r["subject"]),
+            relations.get(str(r["relation"]), str(r["relation"])),
+            str(r["object"]),
+            parse_partial_date(r.get("valid_from")),
+            parse_partial_date(r.get("valid_to"), end=True),
+        )
         for r in data.get("relations", [])
     )
     return Extraction(entities, facts)
+
+
+def parse_partial_date(value: object, *, end: bool = False) -> date | None:
+    """'2019', '2019-05' or '2019-05-14' -> a date (start of the period, or its end with `end`); else None."""
+    text = str(value or "").strip()
+    try:
+        parts = [int(p) for p in text.split("-")]
+        if len(parts) == 1:
+            return date(parts[0], 12, 31) if end else date(parts[0], 1, 1)
+        if len(parts) == 2:
+            if not end:
+                return date(parts[0], parts[1], 1)
+            following = date(parts[0] + parts[1] // 12, parts[1] % 12 + 1, 1)
+            return following - timedelta(days=1)
+        if len(parts) == 3:
+            return date(parts[0], parts[1], parts[2])
+    except ValueError:
+        return None
+    return None
 
 
 def _sources_block(contexts: Sequence[SearchHit]) -> str:

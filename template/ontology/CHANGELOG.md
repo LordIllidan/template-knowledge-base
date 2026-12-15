@@ -11,6 +11,11 @@ fingerprint is listed here with what changed and how stored facts move:
 
 After deploying a change, run `kb ontology diff` (what will move) and `kb ontology migrate`.
 
+## b44568691a39f816 — temporal relations
+
+`worksFor` and `partnerOf` are `kbs:temporal`: extraction may date them (`valid_from` / `valid_to`), graph
+queries take `as_of`. No facts move (`kb ontology migrate` only records the new snapshot).
+
 ## cd910d6015872fd2 — initial ontology
 
 Classes Agent, Person, Organization, Product, Regulation, Location; relations worksFor, manufactures,

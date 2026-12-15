@@ -1,5 +1,6 @@
 """HTTP API: hybrid search, graph expansion and paths, grounded answers, ontology, source sync."""
 
+from datetime import date
 from typing import Annotated
 
 from fastapi import FastAPI, HTTPException, Query, Request, status
@@ -69,7 +70,9 @@ def create_app(container: Container, authenticator: Authenticator | None = None)
     @app.post("/api/graph/expand", tags=["graph"])
     def expand(body: schemas.ExpandRequest, principal: reader) -> schemas.SubgraphResponse:
         """Entities and relations around the question's entities (or the given ones), with evidence."""
-        graph = container.search.expand(principal, body.query, body.entity_ids, body.hops, body.relations, body.limit)
+        graph = container.search.expand(
+            principal, body.query, body.entity_ids, body.hops, body.relations, body.limit, body.as_of
+        )
         return schemas.SubgraphResponse.of(graph)
 
     @app.get("/api/graph/paths", tags=["graph"])
@@ -78,9 +81,11 @@ def create_app(container: Container, authenticator: Authenticator | None = None)
         source: Annotated[int, Query(alias="from")],
         target: Annotated[int, Query(alias="to")],
         max_hops: Annotated[int, Query(ge=1, le=3)] = 3,
+        as_of: date | None = None,
     ) -> list[schemas.SubgraphResponse]:
-        """How two entities are connected, shortest paths first."""
-        return [schemas.SubgraphResponse.of(g) for g in container.search.paths(principal, source, target, max_hops)]
+        """How two entities are connected, shortest paths first (with `as_of`: only relations valid that day)."""
+        found = container.search.paths(principal, source, target, max_hops, as_of)
+        return [schemas.SubgraphResponse.of(g) for g in found]
 
     @app.post("/api/answer", tags=["answer"])
     def answer(body: schemas.AnswerRequest, principal: reader) -> schemas.AnswerResponse:

@@ -3,6 +3,7 @@ transaction per call). Every query that returns content filters by document ACL 
 
 import json
 from collections.abc import Mapping, Sequence
+from datetime import date
 from typing import Any
 
 from psycopg import Connection, sql
@@ -264,13 +265,21 @@ class PostgresStore:
             ).fetchone()
         return int(str(_one(existing)[0])), False
 
-    def upsert_relation(self, relation_iri: str, subject_id: int, object_id: int) -> int:
+    def upsert_relation(
+        self,
+        relation_iri: str,
+        subject_id: int,
+        object_id: int,
+        valid_from: date | None = None,
+        valid_to: date | None = None,
+    ) -> int:
         with self._db.transaction() as connection:
             row = connection.execute(
-                "INSERT INTO relation (relation_iri, subject_id, object_id) VALUES (%s, %s, %s) "
-                "ON CONFLICT (relation_iri, subject_id, object_id) DO UPDATE SET relation_iri = EXCLUDED.relation_iri "
-                "RETURNING id",
-                (relation_iri, subject_id, object_id),
+                "INSERT INTO relation (relation_iri, subject_id, object_id, valid_from, valid_to) "
+                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (relation_iri, subject_id, object_id) DO UPDATE SET "
+                "valid_from = COALESCE(EXCLUDED.valid_from, relation.valid_from), "
+                "valid_to = COALESCE(EXCLUDED.valid_to, relation.valid_to) RETURNING id",
+                (relation_iri, subject_id, object_id, valid_from, valid_to),
             ).fetchone()
         return int(str(_one(row)[0]))
 
@@ -315,17 +324,18 @@ class PostgresStore:
     def relation_endpoints(self, relation_ids: Sequence[int]) -> list[RelationView]:
         with self._db.transaction() as connection:
             rows = connection.execute(
-                "SELECT id, relation_iri, subject_id, object_id FROM relation WHERE id = ANY(%s) ORDER BY id",
+                "SELECT id, relation_iri, subject_id, object_id, valid_from, valid_to FROM relation "
+                "WHERE id = ANY(%s) ORDER BY id",
                 (list(relation_ids),),
             ).fetchall()
-        return [RelationView(int(r[0]), str(r[1]), int(r[2]), int(r[3])) for r in rows]
+        return [RelationView(int(r[0]), str(r[1]), int(r[2]), int(r[3]), (), r[4], r[5]) for r in rows]
 
     def all_relations(self) -> list[RelationView]:
         with self._db.transaction() as connection:
             rows = connection.execute(
-                "SELECT id, relation_iri, subject_id, object_id FROM relation ORDER BY id"
+                "SELECT id, relation_iri, subject_id, object_id, valid_from, valid_to FROM relation ORDER BY id"
             ).fetchall()
-        return [RelationView(int(r[0]), str(r[1]), int(r[2]), int(r[3])) for r in rows]
+        return [RelationView(int(r[0]), str(r[1]), int(r[2]), int(r[3]), (), r[4], r[5]) for r in rows]
 
     def all_entity_ids(self) -> list[int]:
         with self._db.transaction() as connection:
@@ -445,14 +455,14 @@ class PostgresStore:
             rows = connection.execute(
                 sql.SQL(
                     "SELECT r.id, r.relation_iri, r.subject_id, r.object_id, "
-                    "array_agg(DISTINCT e.chunk_id ORDER BY e.chunk_id) "
+                    "array_agg(DISTINCT e.chunk_id ORDER BY e.chunk_id), r.valid_from, r.valid_to "
                     "FROM relation r JOIN evidence e ON e.relation_id = r.id JOIN chunk c ON c.id = e.chunk_id "
                     "JOIN document d ON d.id = c.document_id WHERE r.id = ANY(%(ids)s) AND {visible} GROUP BY r.id"
                 ).format(visible=VISIBLE),
                 {"ids": list(relation_ids), "groups": sorted(principal.groups)},
             ).fetchall()
         by_id = {
-            int(r[0]): RelationView(int(r[0]), str(r[1]), int(r[2]), int(r[3]), tuple(int(c) for c in r[4]))
+            int(r[0]): RelationView(int(r[0]), str(r[1]), int(r[2]), int(r[3]), tuple(int(c) for c in r[4]), r[5], r[6])
             for r in rows
         }
         return [by_id[i] for i in dict.fromkeys(relation_ids) if i in by_id]
