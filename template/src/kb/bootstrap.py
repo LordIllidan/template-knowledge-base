@@ -17,6 +17,7 @@ from kb.application.ports import (
     LanguageModel,
     Reranker,
 )
+from kb.application.resolution import EntityResolutionService
 from kb.application.search import SearchService
 from kb.application.sources import SourcesConfig, parse_sources
 from kb.application.usage import UsageMeter
@@ -110,6 +111,7 @@ class Container:
     evaluation: EvaluationService
     worker: Worker
     usage: UsageMeter
+    resolution: EntityResolutionService
 
     def close(self) -> None:
         self.database.close()
@@ -153,7 +155,25 @@ def build(
     )
     answering = AnsweringService(search, model)
     evaluation = EvaluationService(search, model, ontology, answering, judge or make_judge(settings, usage), usage)
-    worker = Worker(queue, store, sources, ingestion, extraction, SystemClock())
+    resolution = EntityResolutionService(
+        store,
+        store,
+        graph,
+        embedder,
+        name_similarity=settings.entity_name_similarity,
+        vector_similarity=settings.entity_vector_similarity,
+        auto_merge_above=settings.entity_auto_merge_above,
+    )
+    worker = Worker(
+        queue,
+        store,
+        sources,
+        ingestion,
+        extraction,
+        SystemClock(),
+        resolution,
+        settings.entity_resolution_minutes,
+    )
     return Container(
         settings,
         database,
@@ -169,4 +189,5 @@ def build(
         evaluation,
         worker,
         usage,
+        resolution,
     )

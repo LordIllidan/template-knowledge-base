@@ -35,11 +35,11 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 - [x] Testy: zmiana chunka przelicza tylko jego kontekst i embedding.
 
 ### 1.4 Rozwiązywanie encji
-- [ ] Kandydaci do scalenia: ta sama klasa, podobieństwo nazw (`pg_trgm`) i embeddingów encji.
-- [ ] Tabela `entity_merge_candidate` (para, score, powód, status).
-- [ ] Scalanie: relacje i dowody przenoszone na encję docelową, nazwa scalanej jako alias, projekcja AGE
-      aktualizowana; idempotentne, odwracalne przez zapis historii.
-- [ ] Auto-scalanie powyżej progu wyłączone **[domyślnie]**; decyzje przez kuratora (2.1).
+- [x] Kandydaci do scalenia: ta sama klasa, podobieństwo nazw (`pg_trgm`) i embeddingów encji.
+- [x] Tabela `entity_merge_candidate` (para, score, powód, status).
+- [x] Scalanie: relacje i dowody przenoszone na encję docelową, nazwa scalanej jako alias, projekcja AGE
+      aktualizowana; historia w `entity_merge_log` (cofnięcie ręczne: alias + ponowna ekstrakcja).
+- [x] Auto-scalanie powyżej progu wyłączone **[domyślnie]**; decyzje przez kuratora (2.1).
 
 ## Etap 2: graf i ontologia w praktyce (P2)
 

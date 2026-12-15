@@ -8,7 +8,16 @@ from psycopg import Connection, sql
 from psycopg.rows import TupleRow
 
 from kb.application.ports import ChunkText, EmbeddingSpace, StoredChunk
-from kb.domain.model import EntityView, ParsedDocument, Principal, Rejection, RelationView, SearchHit
+from kb.domain.model import (
+    EntityView,
+    MergeCandidate,
+    MergeOutcome,
+    ParsedDocument,
+    Principal,
+    Rejection,
+    RelationView,
+    SearchHit,
+)
 from kb.domain.text import TextChunk, normalize_label
 from kb.infrastructure.db import Database, vector_literal
 
@@ -217,6 +226,11 @@ class PostgresStore:
                 ).fetchone()
                 if row:
                     return int(row[0]), False
+            alias = connection.execute(
+                "SELECT entity_id FROM entity_alias WHERE class_iri = %s AND normalized = %s", (class_iri, normalized)
+            ).fetchone()
+            if alias:
+                return int(alias[0]), False
             row = connection.execute(
                 "INSERT INTO entity (class_iri, name, normalized, concept_iri) VALUES (%s, %s, %s, %s) "
                 "ON CONFLICT (class_iri, normalized) DO NOTHING RETURNING id",
@@ -421,3 +435,162 @@ class PostgresStore:
             for r in rows
         }
         return [by_id[i] for i in dict.fromkeys(relation_ids) if i in by_id]
+
+    # --- EntityResolutionStore --------------------------------------------------------------------------------
+
+    _NOT_PROPOSED = (
+        "a.class_iri = b.class_iri AND b.id < a.id "
+        "AND NOT (a.concept_iri IS NOT NULL AND b.concept_iri IS NOT NULL AND a.concept_iri <> b.concept_iri) "
+        "AND NOT EXISTS (SELECT 1 FROM entity_merge_candidate c WHERE c.entity_id = a.id AND c.target_id = b.id)"
+    )
+
+    def similar_entity_names(self, min_similarity: float, limit: int) -> list[tuple[int, int, float]]:
+        with self._db.transaction() as connection:
+            # `%` uses the trigram index; the threshold is per transaction.
+            connection.execute("SELECT set_config('pg_trgm.similarity_threshold', %s, true)", (str(min_similarity),))
+            rows = connection.execute(
+                sql.SQL(
+                    "SELECT a.id, b.id, similarity(a.normalized, b.normalized) AS score FROM entity a "
+                    "JOIN entity b ON a.normalized %% b.normalized AND {not_proposed} "
+                    "ORDER BY score DESC, a.id LIMIT %s"
+                ).format(not_proposed=sql.SQL(self._NOT_PROPOSED)),
+                (limit,),
+            ).fetchall()
+        return [(int(r[0]), int(r[1]), float(r[2])) for r in rows]
+
+    def similar_entity_vectors(
+        self, space: EmbeddingSpace, min_similarity: float, limit: int
+    ) -> list[tuple[int, int, float]]:
+        with self._db.transaction() as connection:
+            space_id = self._space_id(connection, space)
+            rows = connection.execute(
+                sql.SQL(
+                    "SELECT a.id, b.id, n.score FROM entity_embedding ea JOIN entity a ON a.id = ea.entity_id "
+                    "CROSS JOIN LATERAL (SELECT eb.entity_id, "
+                    "1 - (eb.embedding::halfvec({dims}) <=> ea.embedding::halfvec({dims})) AS score "
+                    "FROM entity_embedding eb JOIN entity x ON x.id = eb.entity_id "
+                    "WHERE eb.space_id = ea.space_id AND x.class_iri = a.class_iri AND eb.entity_id < a.id "
+                    "ORDER BY eb.embedding::halfvec({dims}) <=> ea.embedding::halfvec({dims}) LIMIT 1) n "
+                    "JOIN entity b ON b.id = n.entity_id "
+                    "WHERE ea.space_id = %(space)s AND n.score >= %(min)s AND {not_proposed} "
+                    "ORDER BY n.score DESC, a.id LIMIT %(limit)s"
+                ).format(dims=sql.Literal(space.dimensions), not_proposed=sql.SQL(self._NOT_PROPOSED)),
+                {"space": space_id, "min": min_similarity, "limit": limit},
+            ).fetchall()
+        return [(int(r[0]), int(r[1]), float(r[2])) for r in rows]
+
+    def add_merge_candidates(self, candidates: Sequence[tuple[int, int, float, str]]) -> int:
+        added = 0
+        with self._db.transaction() as connection:
+            for entity_id, target_id, score, reason in candidates:
+                row = connection.execute(
+                    "INSERT INTO entity_merge_candidate (entity_id, target_id, score, reason) "
+                    "VALUES (%s, %s, %s, %s) ON CONFLICT (entity_id, target_id) DO NOTHING RETURNING id",
+                    (entity_id, target_id, score, reason),
+                ).fetchone()
+                added += row is not None
+        return added
+
+    _CANDIDATES = (
+        "SELECT c.id, a.id, a.name, a.class_iri, a.concept_iri, b.id, b.name, b.class_iri, b.concept_iri, "
+        "c.score, c.reason, c.status FROM entity_merge_candidate c "
+        "JOIN entity a ON a.id = c.entity_id JOIN entity b ON b.id = c.target_id"
+    )
+
+    @staticmethod
+    def _candidate(r: tuple[object, ...]) -> MergeCandidate:
+        entity = EntityView(int(str(r[1])), str(r[2]), str(r[3]), None if r[4] is None else str(r[4]))
+        target = EntityView(int(str(r[5])), str(r[6]), str(r[7]), None if r[8] is None else str(r[8]))
+        return MergeCandidate(int(str(r[0])), entity, target, float(str(r[9])), str(r[10]), str(r[11]))
+
+    def merge_candidates(self, status: str, limit: int, offset: int = 0) -> list[MergeCandidate]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                sql.SQL("{base} WHERE c.status = %s ORDER BY c.score DESC, c.id LIMIT %s OFFSET %s").format(
+                    base=sql.SQL(self._CANDIDATES)
+                ),
+                (status, limit, offset),
+            ).fetchall()
+        return [self._candidate(r) for r in rows]
+
+    def merge_candidate(self, candidate_id: int) -> MergeCandidate | None:
+        with self._db.transaction() as connection:
+            row = connection.execute(
+                sql.SQL("{base} WHERE c.id = %s").format(base=sql.SQL(self._CANDIDATES)), (candidate_id,)
+            ).fetchone()
+        return None if row is None else self._candidate(row)
+
+    def reject_merge_candidate(self, candidate_id: int, decided_by: str) -> bool:
+        with self._db.transaction() as connection:
+            row = connection.execute(
+                "UPDATE entity_merge_candidate SET status = 'rejected', decided_by = %s, decided_at = now() "
+                "WHERE id = %s AND status = 'open' RETURNING id",
+                (decided_by, candidate_id),
+            ).fetchone()
+        return row is not None
+
+    def merge_entities(self, entity_id: int, target_id: int, decided_by: str) -> MergeOutcome:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT id, name, normalized, class_iri, concept_iri FROM entity "
+                "WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
+                ([entity_id, target_id],),
+            ).fetchall()
+            found = {int(r[0]): r for r in rows}
+            if entity_id not in found or target_id not in found:
+                raise KeyError(f"unknown entity {entity_id if entity_id not in found else target_id}")
+            merged, target = found[entity_id], found[target_id]
+            if merged[3] != target[3]:
+                raise ValueError(f"entities of different classes cannot be merged: {merged[3]} / {target[3]}")
+            if merged[4] and target[4] and merged[4] != target[4]:
+                raise ValueError("entities tied to different concepts cannot be merged")
+            moved: list[int] = []
+            removed: list[int] = []
+            relations = connection.execute(
+                "SELECT id, relation_iri, subject_id, object_id FROM relation "
+                "WHERE subject_id = %(e)s OR object_id = %(e)s",
+                {"e": entity_id},
+            ).fetchall()
+            for relation_id, relation_iri, subject_id, object_id in relations:
+                subject = target_id if subject_id == entity_id else int(subject_id)
+                obj = target_id if object_id == entity_id else int(object_id)
+                existing = connection.execute(
+                    "SELECT id FROM relation WHERE relation_iri = %s AND subject_id = %s AND object_id = %s",
+                    (relation_iri, subject, obj),
+                ).fetchone()
+                if subject == obj or existing:
+                    if existing:
+                        connection.execute(
+                            "INSERT INTO evidence (chunk_id, extractor, relation_id) "
+                            "SELECT chunk_id, extractor, %s FROM evidence WHERE relation_id = %s "
+                            "ON CONFLICT DO NOTHING",
+                            (int(existing[0]), relation_id),
+                        )
+                    connection.execute("DELETE FROM relation WHERE id = %s", (relation_id,))
+                    removed.append(int(relation_id))
+                else:
+                    connection.execute(
+                        "UPDATE relation SET subject_id = %s, object_id = %s WHERE id = %s",
+                        (subject, obj, relation_id),
+                    )
+                    moved.append(int(relation_id))
+            connection.execute(
+                "INSERT INTO evidence (chunk_id, extractor, entity_id) "
+                "SELECT chunk_id, extractor, %s FROM evidence WHERE entity_id = %s ON CONFLICT DO NOTHING",
+                (target_id, entity_id),
+            )
+            connection.execute("UPDATE entity_alias SET entity_id = %s WHERE entity_id = %s", (target_id, entity_id))
+            connection.execute("DELETE FROM entity WHERE id = %s", (entity_id,))
+            connection.execute(
+                "INSERT INTO entity_alias (entity_id, class_iri, name, normalized) VALUES (%s, %s, %s, %s) "
+                "ON CONFLICT (class_iri, normalized) DO UPDATE SET entity_id = EXCLUDED.entity_id",
+                (target_id, merged[3], merged[1], merged[2]),
+            )
+            if merged[4] and not target[4]:
+                connection.execute("UPDATE entity SET concept_iri = %s WHERE id = %s", (merged[4], target_id))
+            connection.execute(
+                "INSERT INTO entity_merge_log (merged_id, merged_name, target_id, target_name, class_iri, "
+                "moved_relations, collapsed_relations, decided_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (entity_id, merged[1], target_id, target[1], merged[3], len(moved), len(removed), decided_by),
+            )
+        return MergeOutcome(tuple(moved), tuple(removed))

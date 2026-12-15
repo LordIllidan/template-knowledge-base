@@ -59,6 +59,13 @@ class Settings(BaseSettings):
     rerank_api_key: SecretStr = SecretStr("")
     rerank_candidates: int = Field(default=30, ge=1, le=200)
 
+    # Entity resolution: the worker proposes merge candidates every ENTITY_RESOLUTION_MINUTES (empty = never);
+    # pairs at or above ENTITY_AUTO_MERGE_ABOVE are merged without a curator (empty = never, the default).
+    entity_resolution_minutes: int | None = Field(default=60, ge=1)
+    entity_name_similarity: float = Field(default=0.6, gt=0, le=1)
+    entity_vector_similarity: float = Field(default=0.92, gt=0, le=1)
+    entity_auto_merge_above: float | None = Field(default=None, gt=0, le=1)
+
     # Authentication: JWT bearer tokens from an OIDC issuer (JWKS). Groups claim drives document ACLs.
     auth_issuer: str = ""
     auth_audience: str = ""

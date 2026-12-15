@@ -10,6 +10,8 @@ from kb.domain.model import (
     EntityView,
     Extraction,
     Judgement,
+    MergeCandidate,
+    MergeOutcome,
     ParsedDocument,
     Principal,
     Rejection,
@@ -113,6 +115,33 @@ class ChunkContextualizer(Protocol):
 class Reranker(Protocol):
     def scores(self, query: str, passages: Sequence[str]) -> list[float]:
         """Relevance of each passage to the query (higher = better), aligned with `passages`."""
+        ...
+
+
+class EntityResolutionStore(Protocol):
+    def similar_entity_names(self, min_similarity: float, limit: int) -> list[tuple[int, int, float]]:
+        """(entity_id, target_id, similarity) of same-class entities with similar names, target_id < entity_id,
+        excluding pairs already proposed and entities tied to different concepts."""
+        ...
+
+    def similar_entity_vectors(
+        self, space: EmbeddingSpace, min_similarity: float, limit: int
+    ) -> list[tuple[int, int, float]]:
+        """Like `similar_entity_names`, by the cosine similarity of the entity embeddings."""
+        ...
+
+    def add_merge_candidates(self, candidates: Sequence[tuple[int, int, float, str]]) -> int:
+        """Store (entity_id, target_id, score, reason) proposals; existing pairs are kept. Returns the new ones."""
+        ...
+
+    def merge_candidates(self, status: str, limit: int, offset: int = 0) -> list[MergeCandidate]: ...
+
+    def merge_candidate(self, candidate_id: int) -> MergeCandidate | None: ...
+
+    def reject_merge_candidate(self, candidate_id: int, decided_by: str) -> bool: ...
+
+    def merge_entities(self, entity_id: int, target_id: int, decided_by: str) -> MergeOutcome:
+        """Move relations, evidence, aliases and the concept of `entity_id` to `target_id`, delete it, log it."""
         ...
 
 

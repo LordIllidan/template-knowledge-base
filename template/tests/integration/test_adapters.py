@@ -228,6 +228,12 @@ def test_cli_checks_ontology_runs_eval_and_rebuilds_the_graph(
     assert main(["graph-rebuild"]) == 0
     assert main(["worker", "--once"]) == 0
     assert "recall@" in capsys.readouterr().out
+    assert main(["entities", "find"]) == 0
+    assert main(["entities", "list", "--status", "rejected"]) == 0
+    assert "new candidates:" in capsys.readouterr().out
+    assert main(["entities", "merge", "999999"]) == 1
+    assert main(["entities", "reject", "999999"]) == 1
+    assert "no open merge candidate" in capsys.readouterr().err
 
 
 def test_http_reranker_speaks_the_cohere_and_tei_shapes() -> None:

@@ -102,6 +102,30 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0 if report.passed else 1
 
 
+def cmd_entities(args: argparse.Namespace) -> int:
+    """Entity resolution from the command line (the curator API comes with the `kb.curate` scope)."""
+    container = build(_settings())
+    by = f"cli:{args.by}"
+    try:
+        if args.action == "find":
+            print(f"new candidates: {container.resolution.find_candidates()}")
+        elif args.action == "list":
+            for c in container.resolution.candidates(args.status, args.limit):
+                pair = f"{c.entity.name} ({c.entity.id}) -> {c.target.name} ({c.target.id})"
+                print(f"{c.id}\t{c.score:.2f}\t{c.reason}\t{pair}")
+        elif args.action == "merge":
+            print(container.resolution.merge_candidate(args.id, by))
+        else:
+            container.resolution.reject(args.id, by)
+            print(f"rejected {args.id}")
+    except (KeyError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    finally:
+        container.close()
+    return 0
+
+
 def cmd_ontology(args: argparse.Namespace) -> int:
     directory = Path(args.dir)
     ontology = load_ontology(directory)
@@ -183,6 +207,13 @@ def main(argv: list[str] | None = None) -> int:
     evaluate.add_argument("--report", help="write the full report as JSON")
     evaluate.add_argument("--summary", help="append a Markdown summary (e.g. $GITHUB_STEP_SUMMARY)")
     evaluate.set_defaults(run=cmd_eval)
+    entities = commands.add_parser("entities", help="entity resolution: find, list, merge or reject candidates")
+    entities.add_argument("action", choices=["find", "list", "merge", "reject"])
+    entities.add_argument("id", nargs="?", type=int, help="candidate id (merge, reject)")
+    entities.add_argument("--status", default="open", choices=["open", "rejected"])
+    entities.add_argument("--limit", type=int, default=50)
+    entities.add_argument("--by", default="operator", help="who decides (written to the merge log)")
+    entities.set_defaults(run=cmd_entities)
     onto = commands.add_parser("ontology", help="lint the ontology or validate stored facts with SHACL")
     onto.add_argument("action", choices=["lint", "validate"])
     onto.add_argument("--dir", default="ontology")

@@ -5,6 +5,7 @@ the real adapters."""
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from difflib import SequenceMatcher
 from typing import Any
 
 from kb.application.ports import AnswerDraft, ChunkText, EmbeddingSpace, Job, RawDocument, StoredChunk
@@ -14,6 +15,8 @@ from kb.domain.model import (
     ExtractedRelation,
     Extraction,
     Judgement,
+    MergeCandidate,
+    MergeOutcome,
     ParsedDocument,
     Principal,
     Rejection,
@@ -213,6 +216,9 @@ class InMemoryKnowledgeBase:
         self.entities_by_id: dict[int, EntityView] = {}
         self.relations: dict[int, RelationView] = {}
         self.evidence: list[_Evidence] = []
+        self.aliases: dict[tuple[str, str], int] = {}
+        self.merge_proposals: dict[int, MergeCandidate] = {}
+        self.merge_log: list[tuple[int, int, str]] = []
         self.runs: set[tuple[int, str]] = set()
         self.rejections: list[tuple[int, Rejection]] = []
         self._ids = 0
@@ -312,6 +318,9 @@ class InMemoryKnowledgeBase:
         return (chunk_id, extractor) in self.runs
 
     def resolve_entity(self, name: str, class_iri: str, concept_iri: str | None) -> tuple[int, bool]:
+        alias = self.aliases.get((class_iri, normalize_label(name)))
+        if alias is not None:
+            return alias, False
         for entity in self.entities_by_id.values():
             same_concept = concept_iri is not None and entity.concept_iri == concept_iri
             if entity.class_iri == class_iri and (
@@ -358,6 +367,90 @@ class InMemoryKnowledgeBase:
     def store_entity_embeddings(self, space: EmbeddingSpace, vectors: Mapping[int, Sequence[float]]) -> None:
         for entity_id, vector in vectors.items():
             self.entity_embeddings[(space.name, entity_id)] = list(vector)
+
+    # EntityResolutionStore
+    def similar_entity_names(self, min_similarity: float, limit: int) -> list[tuple[int, int, float]]:
+        pairs = []
+        for a in self.entities_by_id.values():
+            for b in self.entities_by_id.values():
+                if b.id >= a.id or a.class_iri != b.class_iri or self._proposed(a.id, b.id):
+                    continue
+                if a.concept_iri and b.concept_iri and a.concept_iri != b.concept_iri:
+                    continue
+                score = SequenceMatcher(None, normalize_label(a.name), normalize_label(b.name)).ratio()
+                if score >= min_similarity:
+                    pairs.append((a.id, b.id, score))
+        return sorted(pairs, key=lambda p: -p[2])[:limit]
+
+    def similar_entity_vectors(
+        self, space: EmbeddingSpace, min_similarity: float, limit: int
+    ) -> list[tuple[int, int, float]]:
+        return []
+
+    def _proposed(self, entity_id: int, target_id: int) -> bool:
+        return any((c.entity.id, c.target.id) == (entity_id, target_id) for c in self.merge_proposals.values())
+
+    def add_merge_candidates(self, candidates: Sequence[tuple[int, int, float, str]]) -> int:
+        added = 0
+        for entity_id, target_id, score, reason in candidates:
+            if not self._proposed(entity_id, target_id):
+                candidate_id = self._next()
+                entity, target = self.entities_by_id[entity_id], self.entities_by_id[target_id]
+                self.merge_proposals[candidate_id] = MergeCandidate(candidate_id, entity, target, score, reason)
+                added += 1
+        return added
+
+    def merge_candidates(self, status: str, limit: int, offset: int = 0) -> list[MergeCandidate]:
+        found = [c for c in self.merge_proposals.values() if c.status == status]
+        return sorted(found, key=lambda c: (-c.score, c.id))[offset : offset + limit]
+
+    def merge_candidate(self, candidate_id: int) -> MergeCandidate | None:
+        return self.merge_proposals.get(candidate_id)
+
+    def reject_merge_candidate(self, candidate_id: int, decided_by: str) -> bool:
+        candidate = self.merge_proposals.get(candidate_id)
+        if candidate is None or candidate.status != "open":
+            return False
+        self.merge_proposals[candidate_id] = replace(candidate, status="rejected")
+        return True
+
+    def merge_entities(self, entity_id: int, target_id: int, decided_by: str) -> MergeOutcome:
+        merged, target = self.entities_by_id[entity_id], self.entities_by_id[target_id]
+        if merged.class_iri != target.class_iri:
+            raise ValueError("entities of different classes cannot be merged")
+        moved: list[int] = []
+        removed: list[int] = []
+        for relation in [r for r in self.relations.values() if entity_id in (r.subject_id, r.object_id)]:
+            subject = target_id if relation.subject_id == entity_id else relation.subject_id
+            obj = target_id if relation.object_id == entity_id else relation.object_id
+            duplicate = next(
+                (
+                    r.id
+                    for r in self.relations.values()
+                    if (r.relation_iri, r.subject_id, r.object_id) == (relation.relation_iri, subject, obj)
+                ),
+                None,
+            )
+            if subject == obj or duplicate is not None:
+                for evidence in self.evidence:
+                    if evidence.relation_id == relation.id and duplicate is not None:
+                        evidence.relation_id = duplicate
+                del self.relations[relation.id]
+                removed.append(relation.id)
+            else:
+                self.relations[relation.id] = replace(relation, subject_id=subject, object_id=obj)
+                moved.append(relation.id)
+        for evidence in self.evidence:
+            if evidence.entity_id == entity_id:
+                evidence.entity_id = target_id
+        self.aliases = {k: target_id if v == entity_id else v for k, v in self.aliases.items()}
+        self.aliases[(merged.class_iri, normalize_label(merged.name))] = target_id
+        del self.entities_by_id[entity_id]
+        self.merge_proposals = {
+            i: c for i, c in self.merge_proposals.items() if entity_id not in (c.entity.id, c.target.id)
+        }
+        self.merge_log.append((entity_id, target_id, decided_by))
+        return MergeOutcome(tuple(moved), tuple(removed))
 
     def entities(self, entity_ids: Sequence[int]) -> list[EntityView]:
         return [self.entities_by_id[i] for i in dict.fromkeys(entity_ids) if i in self.entities_by_id]

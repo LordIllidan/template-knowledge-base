@@ -7,11 +7,13 @@ from datetime import timedelta
 from kb.application.extraction import ExtractionService
 from kb.application.ingestion import EXTRACT_CHUNK, IngestionService
 from kb.application.ports import Clock, DocumentStore, JobQueue
+from kb.application.resolution import EntityResolutionService
 from kb.application.sources import SourcesConfig
 
 log = logging.getLogger(__name__)
 
 SYNC_SOURCE = "sync_source"
+FIND_MERGE_CANDIDATES = "find_merge_candidates"
 
 
 class Worker:
@@ -23,6 +25,8 @@ class Worker:
         ingestion: IngestionService,
         extraction: ExtractionService,
         clock: Clock,
+        resolution: EntityResolutionService | None = None,
+        resolution_minutes: int | None = None,
     ) -> None:
         self._queue = queue
         self._documents = documents
@@ -30,6 +34,8 @@ class Worker:
         self._ingestion = ingestion
         self._extraction = extraction
         self._clock = clock
+        self._resolution = resolution
+        self._resolution_minutes = resolution_minutes
 
     def schedule_due_sources(self) -> list[str]:
         """Queue a sync for every enabled source whose interval has passed since the last queued sync."""
@@ -42,6 +48,11 @@ class Worker:
             if last is None or now - last >= timedelta(minutes=source.schedule_minutes):
                 self._queue.enqueue(SYNC_SOURCE, {"source_id": source.id}, dedupe_key=source.id)
                 due.append(source.id)
+        if self._resolution is not None and self._resolution_minutes is not None:
+            last = self._queue.last_enqueued(FIND_MERGE_CANDIDATES, "all")
+            if last is None or now - last >= timedelta(minutes=self._resolution_minutes):
+                self._queue.enqueue(FIND_MERGE_CANDIDATES, {}, dedupe_key="all")
+                due.append(FIND_MERGE_CANDIDATES)
         return due
 
     def backfill(self, limit: int = 500) -> tuple[int, int]:
@@ -63,6 +74,8 @@ class Worker:
         try:
             if job.kind == SYNC_SOURCE:
                 self._ingestion.sync_source(self._sources.source(str(job.payload["source_id"])))
+            elif job.kind == FIND_MERGE_CANDIDATES and self._resolution is not None:
+                self._resolution.find_candidates()
             elif job.kind == EXTRACT_CHUNK:
                 self._extraction.extract_chunk(int(job.payload["chunk_id"]), str(job.payload.get("profile", "default")))
             else:

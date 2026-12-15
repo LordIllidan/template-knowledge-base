@@ -104,3 +104,25 @@ def test_graph_projection_can_be_rebuilt_from_the_tables(kb: Container) -> None:
     assert kb.graph.rebuild() == len(kb.store.facts()[1])
     after = kb.graph.neighbourhood([kb.store.entities_by_label("Anna Kowalska", 1)[0].id], 2, [])
     assert sorted(after) == sorted(before)
+
+
+def test_entity_merge_rewires_tables_aliases_and_graph(kb: Container) -> None:
+    ns = kb.ontology.namespace
+    store = kb.store
+    target, _ = store.resolve_entity("Zetex Polska Sp. z o.o.", f"{ns}Organization", None)
+    duplicate, _ = store.resolve_entity("Zetex Polska Sp z oo", f"{ns}Organization", None)
+    person, _ = store.resolve_entity("Ewa Testowa", f"{ns}Person", None)
+    relation = store.upsert_relation(f"{ns}worksFor", person, duplicate)
+    kb.graph.upsert([target, duplicate, person], store.relation_endpoints([relation]))
+
+    kb.resolution.find_candidates()
+    candidate = next(c for c in kb.resolution.candidates(limit=500) if c.entity.id == duplicate)
+    outcome = kb.resolution.merge_candidate(candidate.id, "test")
+
+    assert candidate.target.id == target
+    assert outcome.moved_relation_ids == (relation,)
+    assert store.resolve_entity("Zetex Polska Sp z oo", f"{ns}Organization", None) == (target, False)
+    assert store.entities([duplicate]) == []
+    assert relation in kb.graph.neighbourhood([target], 1, [])
+    relations, entities = store.prune_orphans()  # no evidence: the test's facts go away
+    kb.graph.delete(relations, entities)
