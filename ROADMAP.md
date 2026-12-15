@@ -82,9 +82,9 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 - [x] Logi JSON z trace id; testy na eksporterach w pamięci (spany API, SQL, LLM, metryki, logi).
 
 ### 3.2 Ochrona API
-- [ ] Limity per subject i endpoint (token bucket w PostgreSQL: działa przy wielu instancjach);
+- [x] Limity per subject i endpoint (token bucket w PostgreSQL: działa przy wielu instancjach);
       `/api/answer` osobny, niższy limit; 429 z `Retry-After`.
-- [ ] Audyt: tabela `audit_event` (subject, endpoint, hash zapytania; treść opcjonalnie), retencja.
+- [x] Audyt: tabela `audit_event` (subject, endpoint, hash zapytania; treść opcjonalnie), retencja.
 
 ### 3.3 Wdrożenie
 - [x] ADR: gdzie działa Apache AGE (Azure Database for PostgreSQL, własny Postgres / Kubernetes z obrazem

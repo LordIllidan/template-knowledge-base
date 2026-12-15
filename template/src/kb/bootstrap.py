@@ -10,6 +10,7 @@ from kb.application.communities import CommunityService
 from kb.application.curation import CurationService
 from kb.application.evaluation import EvaluationService
 from kb.application.extraction import ExtractionService
+from kb.application.guard import ApiGuard, Limits
 from kb.application.ingestion import IngestionService
 from kb.application.ontology_versions import OntologyVersionService
 from kb.application.ports import (
@@ -128,6 +129,7 @@ class Container:
     curation: CurationService
     ontology_versions: OntologyVersionService
     communities: CommunityService
+    guard: ApiGuard
 
     def close(self) -> None:
         self.database.close()
@@ -200,6 +202,7 @@ def build(
         settings.entity_resolution_minutes,
         communities,
         settings.community_minutes,
+        lambda: store.prune(settings.audit_retention_days),
     )
     return Container(
         settings,
@@ -220,4 +223,14 @@ def build(
         CurationService(store, extraction, resolution, ontology),
         OntologyVersionService(store, store, graph, ontology),
         communities,
+        ApiGuard(
+            store,
+            store,
+            Limits(
+                settings.rate_limit_read_per_minute,
+                settings.rate_limit_answer_per_minute,
+                settings.rate_limit_write_per_minute,
+            ),
+            store_queries=settings.audit_store_queries,
+        ),
     )

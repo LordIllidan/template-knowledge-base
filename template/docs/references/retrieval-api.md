@@ -45,6 +45,24 @@ obszary", "podsumuj", "overview", ...) and local otherwise. A summary is shown o
 at least one proof of every fact in it, so restricted facts never leak through summaries; with many restricted
 facts, public callers see fewer communities.
 
+## Limits and audit
+
+Every authenticated request is rate limited per caller (token subject) and endpoint group, with token buckets
+in PostgreSQL shared by all API instances (`rate_bucket`, UNLOGGED):
+
+| Group | Endpoints | Setting (requests/minute, 0 = unlimited) |
+|---|---|---|
+| read | search, graph, ontology | `RATE_LIMIT_READ_PER_MINUTE` (120) |
+| answer | `/api/answer` (model tokens) | `RATE_LIMIT_ANSWER_PER_MINUTE` (20) |
+| write | source sync, curation | `RATE_LIMIT_WRITE_PER_MINUTE` (60) |
+
+Over the limit: `429` problem details with `Retry-After` (seconds). The MCP server (stdio, one local user) is
+not limited.
+
+Requests are written to `audit_event` (subject, action, target, time) with a hash of the query; the query
+text only with `AUDIT_STORE_QUERIES=true` (queries can contain personal data). The worker deletes events
+older than `AUDIT_RETENTION_DAYS` (90) once a day.
+
 ## Access control
 
 Bearer JWTs from `AUTH_ISSUER` (JWKS), audience `AUTH_AUDIENCE`; scopes from `scope`/`scp`, ACL groups from
