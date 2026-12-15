@@ -84,12 +84,15 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 - [ ] Audyt: tabela `audit_event` (subject, endpoint, hash zapytania; treść opcjonalnie), retencja.
 
 ### 3.3 Wdrożenie
-- [ ] ADR: gdzie działa Apache AGE (Azure Database for PostgreSQL, własny Postgres / Kubernetes z obrazem
-      `docker/postgres`; nie AWS RDS / Cloud SQL) i co wtedy.
-- [ ] Manifesty: kustomize **[domyślnie]** (api, worker, mcp; overlay `dev` z Postgresem), walidacja
-      `kubeconform` w CI.
-- [ ] Backup / restore: tabele są prawdą, graf AGE odtwarzany `kb graph-rebuild`; runbook i test
-      odtworzenia w CI (dump -> nowa baza -> rebuild -> eval).
+- [x] ADR: gdzie działa Apache AGE (Azure Database for PostgreSQL, własny Postgres / Kubernetes z obrazem
+      `docker/postgres`; nie AWS RDS / Cloud SQL) i co wtedy. (`docs/decisions/0002-postgres-hosting.md`)
+- [x] Manifesty: kustomize **[domyślnie]** (api, worker, mcp; overlay `dev` z Postgresem), walidacja
+      `kubeconform` w CI. (`deploy/`, `just deploy-check`, job `manifests` w `security.yml`; MCP działa
+      po stdio, więc nie jest workloadem w klastrze)
+- [x] Backup / restore: tabele są prawdą, graf AGE odtwarzany `kb graph-rebuild`; runbook i test
+      odtworzenia w CI (dump -> nowa baza -> rebuild -> eval). (`docs/references/operations.md`,
+      `tests/integration/test_backup_restore.py`; `kb graph-rebuild` naprawia OID grafu w `ag_catalog`
+      po `pg_restore`)
 
 ### 3.4 Workflowy wygenerowanego repo w prawdziwym repo
 - [ ] Decyzja właściciela: repo-piaskownica (np. `template-knowledge-base-sandbox`) i token do pushu.

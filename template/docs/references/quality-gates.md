@@ -21,6 +21,8 @@
 | API contract drift / breaking changes | `kb openapi` + git diff / oasdiff | `just contract-check`, CI `api-breaking-changes` |
 | Mutation testing | mutmut (domain, application) | weekly `mutation.yml` |
 | Container | hadolint, build, smoke test (non-root, 401), Syft SBOM, Grype | `just image`, CI `image` |
+| Kubernetes manifests | `kustomize build` of every `deploy/overlays/*`, kubeconform `-strict` (Kubernetes 1.34 schemas) | `just deploy-check`, `security.yml` `manifests` |
+| Backup / restore | `pg_dump -Fc` -> `pg_restore` into a new database -> migrate, graph rebuild, eval | integration test `test_backup_restore.py` |
 
 ## Security
 
