@@ -148,3 +148,34 @@ def test_chunk_context_is_searchable_but_kept_apart_from_the_content(database: D
     assert store.hits([chunk_id], Principal("u"))[0].content == "Treść bez kontekstu."
     assert store.delete_missing_documents("ctx", set()) == 1  # the database is shared by the session
     database.close()
+
+
+def test_ontology_migration_moves_and_retires_stored_facts(database: Database) -> None:
+    store = PostgresStore(database)
+    store.ensure_source("onto", "filesystem")
+    document_id = store.save_document("onto", ParsedDocument("onto.md", "Onto", "Fakty.", ()))
+    (chunk_id,) = store.apply_chunk_changes(document_id, {}, [TextChunk(0, "", "Fakty.", "h")], [], "d")
+    old, new, gone = "https://t.example/o#OldKind", "https://t.example/o#NewKind", "https://t.example/o#GoneKind"
+    a, _ = store.resolve_entity("Alfa", old, None)
+    clash, _ = store.resolve_entity("Beta", old, None)
+    existing, _ = store.resolve_entity("Beta", new, None)
+    c, _ = store.resolve_entity("Gamma", gone, None)
+    kept = store.upsert_relation("https://t.example/o#rel", a, clash)
+    doomed = store.upsert_relation("https://t.example/o#rel", a, c)
+    store.add_evidence(chunk_id, "x", [a, clash, existing, c], [kept, doomed])
+
+    assert store.count_facts([old, gone, "https://t.example/o#rel"]) == {old: 2, gone: 1, "https://t.example/o#rel": 2}
+    assert store.rename_class(old, new) == [(clash, existing)]
+    store.merge_entities(clash, existing, "test", across_classes=True)
+    store.rename_relation("https://t.example/o#rel", "https://t.example/o#rel2")
+    assert store.retire_types([gone], [], "type removed from the ontology: GoneKind") == [chunk_id]
+    store.forget_extractions([chunk_id])
+
+    assert {e.class_iri for e in store.entities([a, existing])} == {new}
+    assert [r.relation_iri for r in store.relation_endpoints([kept])] == ["https://t.example/o#rel2"]
+    assert store.relation_endpoints([doomed]) == []
+    retired = [f for f in store.rejected_facts("open", 500) if f.chunk_id == chunk_id]
+    assert [f.item for f in retired] == ["relation 'Alfa' rel2 'Gamma'", "entity 'Gamma'"]
+    assert store.delete_missing_documents("onto", set()) == 1
+    assert set(store.prune_orphans()[1]) >= {a, existing}
+    database.close()

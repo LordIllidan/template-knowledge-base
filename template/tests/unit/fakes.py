@@ -25,6 +25,7 @@ from kb.domain.model import (
     SearchHit,
 )
 from kb.domain.ontology import Concept, Ontology, OntologyClass, OntologyRelation
+from kb.domain.ontology_versions import OntologySnapshot
 from kb.domain.text import TextChunk, normalize_label, phrase_key
 
 NS = "https://example.org/test#"
@@ -221,6 +222,8 @@ class InMemoryKnowledgeBase:
         self.merge_proposals: dict[int, MergeCandidate] = {}
         self.merge_log: list[tuple[int, int, str]] = []
         self.curation_log: list[tuple[str, str, str]] = []
+        self.snapshots: list[OntologySnapshot] = []
+        self.forgotten: list[int] = []
         self.rejected: dict[int, RejectedFact] = {}
         self.runs: set[tuple[int, str]] = set()
         self.rejections: list[tuple[int, Rejection]] = []
@@ -355,6 +358,57 @@ class InMemoryKnowledgeBase:
             fact_id = self._next()
             self.rejected[fact_id] = RejectedFact(fact_id, chunk_id, r.item, r.reason, r.fact)
 
+    # OntologyStore
+    def latest_snapshot(self) -> OntologySnapshot | None:
+        return self.snapshots[-1] if self.snapshots else None
+
+    def save_snapshot(self, snapshot: OntologySnapshot) -> None:
+        self.snapshots.append(snapshot)
+
+    def count_facts(self, type_iris: Sequence[str]) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for iri in [e.class_iri for e in self.entities_by_id.values()] + [
+            r.relation_iri for r in self.relations.values()
+        ]:
+            if iri in type_iris:
+                counts[iri] = counts.get(iri, 0) + 1
+        return counts
+
+    def rename_class(self, old: str, new: str) -> list[tuple[int, int]]:
+        existing = {normalize_label(e.name): e.id for e in self.entities_by_id.values() if e.class_iri == new}
+        collisions = []
+        for entity in [e for e in self.entities_by_id.values() if e.class_iri == old]:
+            target = existing.get(normalize_label(entity.name))
+            if target is None:
+                self.entities_by_id[entity.id] = replace(entity, class_iri=new)
+            else:
+                collisions.append((entity.id, target))
+        return collisions
+
+    def rename_relation(self, old: str, new: str) -> None:
+        for relation in [r for r in self.relations.values() if r.relation_iri == old]:
+            self.relations[relation.id] = replace(relation, relation_iri=new)
+
+    def retire_types(self, class_iris: Sequence[str], relation_iris: Sequence[str], reason: str) -> list[int]:
+        doomed_entities = {e.id for e in self.entities_by_id.values() if e.class_iri in class_iris}
+        doomed = {
+            r.id
+            for r in self.relations.values()
+            if r.relation_iri in relation_iris or {r.subject_id, r.object_id} & doomed_entities
+        }
+        chunks = sorted(
+            {e.chunk_id for e in self.evidence if e.relation_id in doomed or e.entity_id in doomed_entities}
+        )
+        for chunk_id in chunks:
+            self.save_rejections(chunk_id, "ontology-migrate", [Rejection("retired", reason)])
+        self.relations = {i: r for i, r in self.relations.items() if i not in doomed}
+        self.entities_by_id = {i: e for i, e in self.entities_by_id.items() if i not in doomed_entities}
+        return chunks
+
+    def forget_extractions(self, chunk_ids: Sequence[int]) -> None:
+        self.forgotten += list(chunk_ids)
+        self.runs = {(c, x) for c, x in self.runs if c not in chunk_ids}
+
     # CurationStore
     def rejected_facts(self, status: str, limit: int, offset: int = 0) -> list[RejectedFact]:
         return [f for f in self.rejected.values() if f.status == status][offset : offset + limit]
@@ -437,9 +491,11 @@ class InMemoryKnowledgeBase:
         self.merge_proposals[candidate_id] = replace(candidate, status="rejected")
         return True
 
-    def merge_entities(self, entity_id: int, target_id: int, decided_by: str) -> MergeOutcome:
+    def merge_entities(
+        self, entity_id: int, target_id: int, decided_by: str, *, across_classes: bool = False
+    ) -> MergeOutcome:
         merged, target = self.entities_by_id[entity_id], self.entities_by_id[target_id]
-        if merged.class_iri != target.class_iri:
+        if merged.class_iri != target.class_iri and not across_classes:
             raise ValueError("entities of different classes cannot be merged")
         moved: list[int] = []
         removed: list[int] = []
@@ -467,7 +523,7 @@ class InMemoryKnowledgeBase:
             if evidence.entity_id == entity_id:
                 evidence.entity_id = target_id
         self.aliases = {k: target_id if v == entity_id else v for k, v in self.aliases.items()}
-        self.aliases[(merged.class_iri, normalize_label(merged.name))] = target_id
+        self.aliases[(target.class_iri, normalize_label(merged.name))] = target_id
         del self.entities_by_id[entity_id]
         self.merge_proposals = {
             i: c for i, c in self.merge_proposals.items() if entity_id not in (c.entity.id, c.target.id)

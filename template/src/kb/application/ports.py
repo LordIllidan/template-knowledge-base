@@ -20,6 +20,7 @@ from kb.domain.model import (
     SearchHit,
 )
 from kb.domain.ontology import Ontology
+from kb.domain.ontology_versions import OntologySnapshot
 from kb.domain.text import TextChunk
 
 
@@ -141,8 +142,39 @@ class EntityResolutionStore(Protocol):
 
     def reject_merge_candidate(self, candidate_id: int, decided_by: str) -> bool: ...
 
-    def merge_entities(self, entity_id: int, target_id: int, decided_by: str) -> MergeOutcome:
-        """Move relations, evidence, aliases and the concept of `entity_id` to `target_id`, delete it, log it."""
+    def merge_entities(
+        self, entity_id: int, target_id: int, decided_by: str, *, across_classes: bool = False
+    ) -> MergeOutcome:
+        """Move relations, evidence, aliases and the concept of `entity_id` to `target_id`, delete it, log it.
+        `across_classes` only for an ontology migration renaming the class of `entity_id` to the target's."""
+        ...
+
+
+class OntologyStore(Protocol):
+    def latest_snapshot(self) -> OntologySnapshot | None: ...
+
+    def save_snapshot(self, snapshot: OntologySnapshot) -> None: ...
+
+    def count_facts(self, type_iris: Sequence[str]) -> dict[str, int]:
+        """Entities per class IRI and relations per relation IRI (only the given ones)."""
+        ...
+
+    def rename_class(self, old: str, new: str) -> list[tuple[int, int]]:
+        """Move entities to the new class; (entity, existing) pairs that collide with an entity of the same
+        name in the new class are returned for merging."""
+        ...
+
+    def rename_relation(self, old: str, new: str) -> None:
+        """Move relations to the new type; duplicates collapse with their evidence."""
+        ...
+
+    def retire_types(self, class_iris: Sequence[str], relation_iris: Sequence[str], reason: str) -> list[int]:
+        """Turn the facts of removed types into rejected facts (for the curator), delete them, and return the
+        chunks that proved them."""
+        ...
+
+    def forget_extractions(self, chunk_ids: Sequence[int]) -> None:
+        """Mark chunks as not extracted, so the worker's backfill extracts them again."""
         ...
 
 

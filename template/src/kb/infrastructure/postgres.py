@@ -23,6 +23,8 @@ from kb.domain.model import (
     RelationView,
     SearchHit,
 )
+from kb.domain.ontology import local_name
+from kb.domain.ontology_versions import OntologySnapshot
 from kb.domain.text import TextChunk, normalize_label
 from kb.infrastructure.db import Database, vector_literal
 
@@ -548,7 +550,9 @@ class PostgresStore:
             ).fetchone()
         return row is not None
 
-    def merge_entities(self, entity_id: int, target_id: int, decided_by: str) -> MergeOutcome:
+    def merge_entities(
+        self, entity_id: int, target_id: int, decided_by: str, *, across_classes: bool = False
+    ) -> MergeOutcome:
         with self._db.transaction() as connection:
             rows = connection.execute(
                 "SELECT id, name, normalized, class_iri, concept_iri FROM entity "
@@ -559,7 +563,7 @@ class PostgresStore:
             if entity_id not in found or target_id not in found:
                 raise KeyError(f"unknown entity {entity_id if entity_id not in found else target_id}")
             merged, target = found[entity_id], found[target_id]
-            if merged[3] != target[3]:
+            if merged[3] != target[3] and not across_classes:
                 raise ValueError(f"entities of different classes cannot be merged: {merged[3]} / {target[3]}")
             if merged[4] and target[4] and merged[4] != target[4]:
                 raise ValueError("entities tied to different concepts cannot be merged")
@@ -603,14 +607,14 @@ class PostgresStore:
             connection.execute(
                 "INSERT INTO entity_alias (entity_id, class_iri, name, normalized) VALUES (%s, %s, %s, %s) "
                 "ON CONFLICT (class_iri, normalized) DO UPDATE SET entity_id = EXCLUDED.entity_id",
-                (target_id, merged[3], merged[1], merged[2]),
+                (target_id, target[3], merged[1], merged[2]),
             )
             if merged[4] and not target[4]:
                 connection.execute("UPDATE entity SET concept_iri = %s WHERE id = %s", (merged[4], target_id))
             connection.execute(
                 "INSERT INTO entity_merge_log (merged_id, merged_name, target_id, target_name, class_iri, "
                 "moved_relations, collapsed_relations, decided_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                (entity_id, merged[1], target_id, target[1], merged[3], len(moved), len(removed), decided_by),
+                (entity_id, merged[1], target_id, target[1], target[3], len(moved), len(removed), decided_by),
             )
         return MergeOutcome(tuple(moved), tuple(removed))
 
@@ -652,3 +656,114 @@ class PostgresStore:
                 "INSERT INTO curation_log (curator, action, target, detail) VALUES (%s, %s, %s, %s)",
                 (curator, action, target, json.dumps(dict(detail))),
             )
+
+    # --- OntologyStore ----------------------------------------------------------------------------------------
+
+    def latest_snapshot(self) -> OntologySnapshot | None:
+        with self._db.transaction() as connection:
+            row = connection.execute(
+                "SELECT fingerprint, classes, relations FROM ontology_snapshot ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if row is None:
+            return None
+        return OntologySnapshot(str(row[0]), frozenset(str(c) for c in row[1]), frozenset(str(r) for r in row[2]))
+
+    def save_snapshot(self, snapshot: OntologySnapshot) -> None:
+        with self._db.transaction() as connection:
+            connection.execute(
+                "INSERT INTO ontology_snapshot (fingerprint, classes, relations) VALUES (%s, %s, %s)",
+                (snapshot.fingerprint, sorted(snapshot.classes), sorted(snapshot.relations)),
+            )
+
+    def count_facts(self, type_iris: Sequence[str]) -> dict[str, int]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT class_iri, count(*) FROM entity WHERE class_iri = ANY(%(t)s) GROUP BY class_iri "
+                "UNION ALL SELECT relation_iri, count(*) FROM relation WHERE relation_iri = ANY(%(t)s) "
+                "GROUP BY relation_iri",
+                {"t": list(type_iris)},
+            ).fetchall()
+        return {str(r[0]): int(r[1]) for r in rows}
+
+    def rename_class(self, old: str, new: str) -> list[tuple[int, int]]:
+        with self._db.transaction() as connection:
+            collisions = connection.execute(
+                "SELECT a.id, b.id FROM entity a JOIN entity b ON b.class_iri = %s AND b.normalized = a.normalized "
+                "WHERE a.class_iri = %s",
+                (new, old),
+            ).fetchall()
+            connection.execute(
+                "UPDATE entity a SET class_iri = %s WHERE a.class_iri = %s AND NOT EXISTS "
+                "(SELECT 1 FROM entity b WHERE b.class_iri = %s AND b.normalized = a.normalized)",
+                (new, old, new),
+            )
+            connection.execute("UPDATE entity_alias SET class_iri = %s WHERE class_iri = %s", (new, old))
+        return [(int(r[0]), int(r[1])) for r in collisions]
+
+    def rename_relation(self, old: str, new: str) -> None:
+        with self._db.transaction() as connection:
+            duplicates = connection.execute(
+                "SELECT a.id, b.id FROM relation a JOIN relation b ON b.relation_iri = %s "
+                "AND b.subject_id = a.subject_id AND b.object_id = a.object_id WHERE a.relation_iri = %s",
+                (new, old),
+            ).fetchall()
+            for old_id, existing_id in duplicates:
+                connection.execute(
+                    "INSERT INTO evidence (chunk_id, extractor, relation_id) "
+                    "SELECT chunk_id, extractor, %s FROM evidence WHERE relation_id = %s ON CONFLICT DO NOTHING",
+                    (existing_id, old_id),
+                )
+                connection.execute("DELETE FROM relation WHERE id = %s", (old_id,))
+            connection.execute("UPDATE relation SET relation_iri = %s WHERE relation_iri = %s", (new, old))
+
+    def retire_types(self, class_iris: Sequence[str], relation_iris: Sequence[str], reason: str) -> list[int]:
+        chunks: set[int] = set()
+        with self._db.transaction() as connection:
+            relations = connection.execute(
+                "SELECT r.id, r.relation_iri, s.name, s.class_iri, o.name, o.class_iri, "
+                "array_agg(DISTINCT ev.chunk_id) FILTER (WHERE ev.chunk_id IS NOT NULL) "
+                "FROM relation r JOIN entity s ON s.id = r.subject_id JOIN entity o ON o.id = r.object_id "
+                "LEFT JOIN evidence ev ON ev.relation_id = r.id "
+                "WHERE r.relation_iri = ANY(%(r)s) OR s.class_iri = ANY(%(c)s) OR o.class_iri = ANY(%(c)s) "
+                "GROUP BY r.id, s.id, o.id",
+                {"r": list(relation_iris), "c": list(class_iris)},
+            ).fetchall()
+            entities = connection.execute(
+                "SELECT e.id, e.name, e.class_iri, "
+                "array_agg(DISTINCT ev.chunk_id) FILTER (WHERE ev.chunk_id IS NOT NULL) "
+                "FROM entity e LEFT JOIN evidence ev ON ev.entity_id = e.id "
+                "WHERE e.class_iri = ANY(%s) GROUP BY e.id",
+                (list(class_iris),),
+            ).fetchall()
+            rejected: list[tuple[int, str, str, str]] = []
+            for _, relation_iri, s_name, s_class, o_name, o_class, proving in relations:
+                fact = Extraction(
+                    (ExtractedEntity(s_name, s_class), ExtractedEntity(o_name, o_class)),
+                    (ExtractedRelation(s_name, relation_iri, o_name),),
+                )
+                for chunk_id in proving or []:
+                    rejected.append(
+                        (
+                            int(chunk_id),
+                            f"relation {s_name!r} {local_name(relation_iri)} {o_name!r}",
+                            reason,
+                            json.dumps(extraction_json(fact)),
+                        )
+                    )
+            for _, name, class_iri, proving in entities:
+                fact = Extraction((ExtractedEntity(name, class_iri),))
+                for chunk_id in proving or []:
+                    rejected.append((int(chunk_id), f"entity {name!r}", reason, json.dumps(extraction_json(fact))))
+            with connection.cursor() as cursor:
+                cursor.executemany(
+                    "INSERT INTO rejected_fact (chunk_id, extractor, item, reason, fact) VALUES (%s, %s, %s, %s, %s)",
+                    [(chunk_id, "ontology-migrate", item, why, fact) for chunk_id, item, why, fact in rejected],
+                )
+            chunks = {chunk_id for chunk_id, *_ in rejected}
+            connection.execute("DELETE FROM relation WHERE id = ANY(%s)", ([int(r[0]) for r in relations],))
+            connection.execute("DELETE FROM entity WHERE id = ANY(%s)", ([int(e[0]) for e in entities],))
+        return sorted(chunks)
+
+    def forget_extractions(self, chunk_ids: Sequence[int]) -> None:
+        with self._db.transaction() as connection:
+            connection.execute("DELETE FROM extraction_run WHERE chunk_id = ANY(%s)", (list(chunk_ids),))

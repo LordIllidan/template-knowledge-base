@@ -12,6 +12,7 @@ from kb.domain.model import EntityView, RelationView
 from kb.domain.ontology import Concept, Ontology, OntologyClass, OntologyRelation
 
 VANN = Namespace("http://purl.org/vocab/vann/")
+DCTERMS = Namespace("http://purl.org/dc/terms/")
 SH = Namespace("http://www.w3.org/ns/shacl#")
 ENTITY = "urn:kb:entity:"
 
@@ -42,21 +43,32 @@ def _iris(graph: Graph, subject: Node, predicate: URIRef) -> tuple[str, ...]:
     return tuple(sorted(str(o) for o in graph.objects(subject, predicate) if isinstance(o, URIRef)))
 
 
+def _deprecated(graph: Graph, subject: Node) -> bool:
+    return any(str(o).lower() == "true" for o in graph.objects(subject, OWL.deprecated))
+
+
 def load_ontology(directory: Path) -> Ontology:
+    """Classes, relations and concepts. Deprecated classes and relations are not extracted any more; with
+    `dcterms:isReplacedBy` they are recorded as renamed (`kb ontology migrate` moves their facts)."""
     graph = read_graph(directory)
     namespace = next((str(o) for o in graph.objects(None, VANN.preferredNamespaceUri)), "")
+    replaced_by = {
+        str(s): str(o)
+        for s, o in graph.subject_objects(DCTERMS.isReplacedBy)
+        if isinstance(s, URIRef) and isinstance(o, URIRef) and _deprecated(graph, s)
+    }
 
     classes = {
         str(s): OntologyClass(
             str(s), _labels(graph, s, RDFS.label), _definition(graph, s), _iris(graph, s, RDFS.subClassOf)
         )
         for s in graph.subjects(RDF.type, OWL.Class)
-        if isinstance(s, URIRef)
+        if isinstance(s, URIRef) and not _deprecated(graph, s)
     }
 
     relations: dict[str, OntologyRelation] = {}
     for s in graph.subjects(RDF.type, OWL.ObjectProperty):
-        if not isinstance(s, URIRef):
+        if not isinstance(s, URIRef) or _deprecated(graph, s):
             continue
         domain, range_ = _iris(graph, s, RDFS.domain), _iris(graph, s, RDFS.range)
         inverse = _iris(graph, s, OWL.inverseOf)
@@ -86,7 +98,7 @@ def load_ontology(directory: Path) -> Ontology:
             definition=_definition(graph, s),
             class_iri=types[0] if types else None,
         )
-    return Ontology(namespace, classes, relations, concepts)
+    return Ontology(namespace, classes, relations, concepts, replaced_by)
 
 
 def knowledge_graph(entities: Sequence[EntityView], relations: Sequence[RelationView]) -> Graph:

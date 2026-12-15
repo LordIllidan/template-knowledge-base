@@ -231,6 +231,9 @@ def test_cli_checks_ontology_runs_eval_and_rebuilds_the_graph(
     assert main(["graph-rebuild"]) == 0
     assert main(["worker", "--once"]) == 0
     assert "recall@" in capsys.readouterr().out
+    assert main(["ontology", "fingerprint"]) == 0
+    assert main(["ontology", "migrate"]) == 0
+    assert main(["ontology", "diff"]) == 0
     assert main(["entities", "find"]) == 0
     assert main(["entities", "list", "--status", "rejected"]) == 0
     assert "new candidates:" in capsys.readouterr().out

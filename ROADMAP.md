@@ -51,12 +51,12 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 - [x] Narzędzie MCP tylko do odczytu kolejki (agent proponuje, człowiek decyduje).
 
 ### 2.2 Wersjonowanie ontologii
-- [ ] Snapshot ontologii (hash + lista klas/relacji) zapisany przy każdej ekstrakcji.
-- [ ] `kb ontology diff`: dodane / usunięte / przemianowane (`owl:deprecated` + `dcterms:isReplacedBy`)
+- [x] Snapshot ontologii (hash + lista klas/relacji) zapisany przy każdej ekstrakcji.
+- [x] `kb ontology diff`: dodane / usunięte / przemianowane (`owl:deprecated` + `dcterms:isReplacedBy`)
       i liczba dotkniętych encji i relacji w bazie.
-- [ ] `kb ontology migrate`: przemianowania przepisane w tabelach i AGE, usunięte typy -> fakty do
+- [x] `kb ontology migrate`: przemianowania przepisane w tabelach i AGE, usunięte typy -> fakty do
       kuratora, ponowna ekstrakcja tylko chunków z dotkniętymi typami.
-- [ ] Bramka CI: zmiana ontologii bez wpisu w `ontology/CHANGELOG.md` = czerwone.
+- [x] Bramka CI: zmiana struktury (odcisk) bez wpisu w `ontology/CHANGELOG.md` = czerwone.
 
 ### 2.3 Fakty w czasie
 - [ ] Ontologia: adnotacja `kb:temporal true` na relacjach z okresem ważności.

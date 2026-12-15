@@ -61,6 +61,8 @@ class Ontology:
     classes: Mapping[str, OntologyClass]
     relations: Mapping[str, OntologyRelation]
     concepts: Mapping[str, Concept] = field(default_factory=dict[str, Concept])
+    # Deprecated classes/relations (owl:deprecated) and their replacement (dcterms:isReplacedBy).
+    replaced_by: Mapping[str, str] = field(default_factory=dict[str, str])
 
     # --- hierarchy -------------------------------------------------------------------------------------
 

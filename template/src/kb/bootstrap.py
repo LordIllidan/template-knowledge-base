@@ -10,6 +10,7 @@ from kb.application.curation import CurationService
 from kb.application.evaluation import EvaluationService
 from kb.application.extraction import ExtractionService
 from kb.application.ingestion import IngestionService
+from kb.application.ontology_versions import OntologyVersionService
 from kb.application.ports import (
     AnswerJudge,
     ChunkContextualizer,
@@ -114,6 +115,7 @@ class Container:
     usage: UsageMeter
     resolution: EntityResolutionService
     curation: CurationService
+    ontology_versions: OntologyVersionService
 
     def close(self) -> None:
         self.database.close()
@@ -193,4 +195,5 @@ def build(
         usage,
         resolution,
         CurationService(store, extraction, resolution, ontology),
+        OntologyVersionService(store, store, graph, ontology),
     )
