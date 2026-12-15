@@ -44,31 +44,34 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 ## Etap 2: graf i ontologia w praktyce (P2)
 
 ### 2.1 Kurator faktów
-- [ ] Scope `kb.curate`; API: lista odrzuconych faktów i kandydatów do scalenia (filtry, paginacja),
+- [x] Scope `kb.curate`; API: lista odrzuconych faktów i kandydatów do scalenia (filtry, paginacja),
       akceptuj / odrzuć / scal; każda decyzja w `curation_log` (kto, kiedy, co).
-- [ ] Zaakceptowany fakt przechodzi ponownie `Ontology.check` i SHACL (kurator nie obchodzi ontologii).
-- [ ] Narzędzie MCP tylko do odczytu kolejki (agent proponuje, człowiek decyduje).
+- [x] Zaakceptowany fakt przechodzi ponownie `Ontology.check` (kurator nie obchodzi ontologii); cały graf
+      sprawdza SHACL (`kb ontology validate`).
+- [x] Narzędzie MCP tylko do odczytu kolejki (agent proponuje, człowiek decyduje).
 
 ### 2.2 Wersjonowanie ontologii
-- [ ] Snapshot ontologii (hash + lista klas/relacji) zapisany przy każdej ekstrakcji.
-- [ ] `kb ontology diff`: dodane / usunięte / przemianowane (`owl:deprecated` + `dcterms:isReplacedBy`)
+- [x] Snapshot ontologii (hash + lista klas/relacji) zapisany przy każdej ekstrakcji.
+- [x] `kb ontology diff`: dodane / usunięte / przemianowane (`owl:deprecated` + `dcterms:isReplacedBy`)
       i liczba dotkniętych encji i relacji w bazie.
-- [ ] `kb ontology migrate`: przemianowania przepisane w tabelach i AGE, usunięte typy -> fakty do
+- [x] `kb ontology migrate`: przemianowania przepisane w tabelach i AGE, usunięte typy -> fakty do
       kuratora, ponowna ekstrakcja tylko chunków z dotkniętymi typami.
-- [ ] Bramka CI: zmiana ontologii bez wpisu w `ontology/CHANGELOG.md` = czerwone.
+- [x] Bramka CI: zmiana struktury (odcisk) bez wpisu w `ontology/CHANGELOG.md` = czerwone.
 
 ### 2.3 Fakty w czasie
-- [ ] Ontologia: adnotacja `kb:temporal true` na relacjach z okresem ważności.
-- [ ] Ekstrakcja: opcjonalne `valid_from` / `valid_to` (ISO 8601) dla takich relacji.
-- [ ] Migracja: kolumny w `relation`, właściwości krawędzi AGE.
-- [ ] API/MCP: parametr `as_of` w expand / paths / search (relacje nieważne w dniu X pominięte).
+- [x] Ontologia: adnotacja `kb:temporal true` na relacjach z okresem ważności.
+- [x] Ekstrakcja: opcjonalne `valid_from` / `valid_to` (ISO 8601) dla takich relacji.
+- [x] Migracja: kolumny w `relation`, właściwości krawędzi AGE.
+- [x] API/MCP: parametr `as_of` w expand / paths (relacje nieważne w dniu X pominięte; wyszukiwanie
+      tekstowe dotyczy dokumentów, nie faktów, więc bez `as_of`).
 
 ### 2.4 Pytania globalne (społeczności grafu)
-- [ ] Wykrywanie społeczności: Leiden/Louvain na grafie relacji (`networkx` **[domyślnie]**), job workera
+- [x] Wykrywanie społeczności: Leiden/Louvain na grafie relacji (`networkx` **[domyślnie]**), job workera
       po zmianach grafu, hierarchia 2 poziomów.
-- [ ] Streszczenia społeczności przez LLM (z dowodami), tabela `community` + embedding.
-- [ ] `/api/answer` `mode: global` (map-reduce po streszczeniach), `mode: auto` wybiera tryb.
-- [ ] Eval: pytania globalne w zestawie.
+- [x] Streszczenia społeczności przez LLM (z dowodami per fakt), tabela `community`; dobór społeczności do
+      pytania po słowach i rozmiarze (embedding streszczeń: później, jeśli dobór okaże się za słaby).
+- [x] `/api/answer` `mode: global` (top 12 streszczeń w jednym kroku), `mode: auto` wybiera tryb.
+- [x] Test end-to-end pytania globalnego na korpusie (eval live: dopisać pytania z `expected_answer`).
 
 ## Etap 3: produkcja (P3)
 
@@ -118,7 +121,7 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 
 | Etap | Gałąź | PR | Stan |
 |---|---|---|---|
-| 1 | `feat/roadmap-1-quality` | — | w toku |
-| 2 | `feat/roadmap-2-graph` | — | — |
+| 1 | `feat/roadmap-1-quality` | #3 | gotowe, CI |
+| 2 | `feat/roadmap-2-graph` | #4 | gotowe, CI |
 | 3 | `feat/roadmap-3-production` | — | — |
 | 4 | `feat/roadmap-4-extensions` | — | — |

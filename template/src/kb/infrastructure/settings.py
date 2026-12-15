@@ -66,6 +66,11 @@ class Settings(BaseSettings):
     entity_vector_similarity: float = Field(default=0.92, gt=0, le=1)
     entity_auto_merge_above: float | None = Field(default=None, gt=0, le=1)
 
+    # Communities for global questions: detected and summarized by the worker every COMMUNITY_MINUTES
+    # (empty = never); summaries by LLM_CONTEXT_MODEL with LLM_PROVIDER=claude, else the fact list.
+    community_minutes: int | None = Field(default=60, ge=1)
+    community_min_size: int = Field(default=3, ge=2)
+
     # Authentication: JWT bearer tokens from an OIDC issuer (JWKS). Groups claim drives document ACLs.
     auth_issuer: str = ""
     auth_audience: str = ""

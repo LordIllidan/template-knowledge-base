@@ -2,7 +2,8 @@
 (comma-separated), set by whoever launches the server for a given agent."""
 
 import os
-from typing import Any
+from datetime import date
+from typing import Any, Literal
 
 from mcp.server import MCPServer
 
@@ -31,6 +32,8 @@ def _subgraph(container: Container, graph: Subgraph) -> dict[str, Any]:
                 "relation": container.ontology.label(r.relation_iri),
                 "object": names.get(r.object_id, r.object_id),
                 "evidence": list(r.evidence_chunk_ids),
+                **({"valid_from": r.valid_from.isoformat()} if r.valid_from else {}),
+                **({"valid_to": r.valid_to.isoformat()} if r.valid_to else {}),
             }
             for r in graph.relations
         ],
@@ -52,10 +55,13 @@ def create_server(container: Container) -> MCPServer:
         return [_hit(h) for h in container.search.hybrid(query, principal, min(max(k, 1), 30))]
 
     @server.tool()
-    def expand_entity(query: str = "", entity_ids: list[int] | None = None, hops: int = 2) -> dict[str, Any]:
+    def expand_entity(
+        query: str = "", entity_ids: list[int] | None = None, hops: int = 2, as_of: str = ""
+    ) -> dict[str, Any]:
         """Facts around the entities named in `query` (or the given entity ids), up to `hops` relations away,
-        each with the fragments that prove it."""
-        graph = container.search.expand(principal, query, entity_ids or [], min(max(hops, 1), 3))
+        each with the fragments that prove it. `as_of` (YYYY-MM-DD): only relations valid on that day."""
+        day = date.fromisoformat(as_of) if as_of else None
+        graph = container.search.expand(principal, query, entity_ids or [], min(max(hops, 1), 3), as_of=day)
         return _subgraph(container, graph)
 
     @server.tool()
@@ -66,9 +72,13 @@ def create_server(container: Container) -> MCPServer:
         ]
 
     @server.tool()
-    def answer(question: str) -> dict[str, Any]:
-        """Answer from the knowledge base with citations; `grounded` is false when the sources do not support it."""
-        result = container.answering.answer(question, principal)
+    def answer(question: str, mode: str = "auto") -> dict[str, Any]:
+        """Answer from the knowledge base with citations; `grounded` is false when the sources do not support it.
+        mode: local (specific questions), global (overviews, from graph community summaries) or auto."""
+        chosen: Literal["local", "global", "auto"] = (
+            "local" if mode == "local" else "global" if mode == "global" else "auto"
+        )
+        result = container.answering.answer(question, principal, chosen)
         return {"answer": result.text, "grounded": result.grounded, "citations": [_hit(h) for h in result.citations]}
 
     @server.tool()
@@ -81,6 +91,28 @@ def create_server(container: Container) -> MCPServer:
                 local_name(r.iri): f"{local_name(r.domain)} -> {local_name(r.range)}: {r.definition}"
                 for r in o.relations.values()
             },
+        }
+
+    @server.tool()
+    def curation_queue(limit: int = 20) -> dict[str, Any]:
+        """Open review items: facts the ontology rejected and entities that may be duplicates. Read-only:
+        propose decisions to a human curator (API scope kb.curate); do not try to apply them."""
+        queue = container.curation.queue(min(max(limit, 1), 100))
+        return {
+            "rejected_facts": [
+                {"id": f.id, "item": f.item, "reason": f.reason, "chunk_id": f.chunk_id} for f in queue.rejected_facts
+            ],
+            "merge_candidates": [
+                {
+                    "id": c.id,
+                    "entity": c.entity.name,
+                    "target": c.target.name,
+                    "class": local_name(c.target.class_iri),
+                    "score": round(c.score, 3),
+                    "reason": c.reason,
+                }
+                for c in queue.merge_candidates
+            ],
         }
 
     return server

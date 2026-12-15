@@ -10,7 +10,9 @@ from pathlib import Path
 import yaml
 
 from kb.application.evaluation import parse_suite, parse_thresholds
+from kb.application.ontology_versions import OntologyStatus
 from kb.bootstrap import build, load_sources
+from kb.domain.ontology_versions import fingerprint
 from kb.infrastructure.db import Database
 from kb.infrastructure.migrations import migrate
 from kb.infrastructure.ontology_rdf import knowledge_graph, load_ontology, shacl_report
@@ -126,12 +128,29 @@ def cmd_entities(args: argparse.Namespace) -> int:
     return 0
 
 
+def changelog_problems(directory: Path, ontology_fingerprint: str) -> list[str]:
+    """A structural change of the ontology needs an entry in ontology/CHANGELOG.md naming its fingerprint:
+    reviewers see the change, operators know to run `kb ontology migrate` after deploying it."""
+    changelog = directory / "CHANGELOG.md"
+    text = changelog.read_text(encoding="utf-8") if changelog.exists() else ""
+    if ontology_fingerprint in text:
+        return []
+    return [
+        f"structure changed (fingerprint {ontology_fingerprint}): add an entry to {changelog.as_posix()} with "
+        "the fingerprint, what changed and the migration (renames: owl:deprecated + dcterms:isReplacedBy)"
+    ]
+
+
 def cmd_ontology(args: argparse.Namespace) -> int:
     directory = Path(args.dir)
     ontology = load_ontology(directory)
+    if args.action == "fingerprint":
+        print(fingerprint(ontology))
+        return 0
     if args.action == "lint":
         problems = ontology.lint()
         problems += load_sources(Path(args.sources)).problems_with(ontology)
+        problems += changelog_problems(directory, fingerprint(ontology))
         for problem in problems:
             print(f"ontology: {problem}")
         print(
@@ -140,12 +159,45 @@ def cmd_ontology(args: argparse.Namespace) -> int:
         return 1 if problems else 0
     container = build(_settings())
     try:
+        if args.action == "diff":
+            return _print_status(container.ontology_versions.status())
+        if args.action == "migrate":
+            print(container.ontology_versions.migrate())
+            return 0
         entities, relations = container.store.facts()
     finally:
         container.close()
     conforms, text = shacl_report(directory, knowledge_graph(entities, relations))
     print(text)
     return 0 if conforms else 1
+
+
+def _print_status(status: OntologyStatus) -> int:
+    stored = status.stored.fingerprint if status.stored else "none (run `kb ontology migrate` to record it)"
+    print(f"ontology {status.current.fingerprint}, facts extracted with {stored}")
+    changes = status.diff
+    for title, items in [
+        ("added classes", changes.added_classes),
+        ("removed classes", changes.removed_classes),
+        ("renamed classes", [f"{o} -> {n}" for o, n in changes.renamed_classes.items()]),
+        ("added relations", changes.added_relations),
+        ("removed relations", changes.removed_relations),
+        ("renamed relations", [f"{o} -> {n}" for o, n in changes.renamed_relations.items()]),
+    ]:
+        for item in items:
+            print(f"{title}: {item}")
+    for iri, count in sorted(status.affected.items()):
+        print(f"stored facts of {iri}: {count}")
+    return 0 if status.up_to_date else 1
+
+
+def cmd_communities(_: argparse.Namespace) -> int:
+    container = build(_settings())
+    try:
+        print(container.communities.refresh())
+    finally:
+        container.close()
+    return 0
 
 
 def cmd_graph_rebuild(_: argparse.Namespace) -> int:
@@ -214,11 +266,17 @@ def main(argv: list[str] | None = None) -> int:
     entities.add_argument("--limit", type=int, default=50)
     entities.add_argument("--by", default="operator", help="who decides (written to the merge log)")
     entities.set_defaults(run=cmd_entities)
-    onto = commands.add_parser("ontology", help="lint the ontology or validate stored facts with SHACL")
-    onto.add_argument("action", choices=["lint", "validate"])
+    onto = commands.add_parser(
+        "ontology",
+        help="lint, fingerprint, validate stored facts (SHACL), diff against or migrate the stored facts",
+    )
+    onto.add_argument("action", choices=["lint", "fingerprint", "validate", "diff", "migrate"])
     onto.add_argument("--dir", default="ontology")
     onto.add_argument("--sources", default="sources.yaml")
     onto.set_defaults(run=cmd_ontology)
+    commands.add_parser("communities", help="detect and summarize graph communities now").set_defaults(
+        run=cmd_communities
+    )
     commands.add_parser("graph-rebuild", help="recreate the AGE projection from the tables").set_defaults(
         run=cmd_graph_rebuild
     )

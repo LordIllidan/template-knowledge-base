@@ -1,6 +1,8 @@
 from dataclasses import replace
+from datetime import date
 
-from kb.domain.ontology import Concept, OntologyClass, OntologyRelation, local_name
+from kb.domain.model import ExtractedEntity, ExtractedRelation, Extraction, RelationView
+from kb.domain.ontology import Concept, Ontology, OntologyClass, OntologyRelation, local_name
 from tests.unit.fakes import NS, extraction, sample_ontology
 
 
@@ -137,3 +139,45 @@ def test_label_falls_back_to_local_name() -> None:
     assert ontology.label(f"{NS}worksFor") == "pracuje dla"
     assert ontology.label(f"{NS}worksFor", "en") == "works for"
     assert ontology.label(f"{NS}Unknown") == "Unknown"
+
+
+def temporal_ontology() -> Ontology:
+    ontology = sample_ontology()
+    works_for = replace(ontology.relations[f"{NS}worksFor"], temporal=True)
+    return Ontology(ontology.namespace, ontology.classes, {**ontology.relations, works_for.iri: works_for})
+
+
+PEOPLE = (ExtractedEntity("Anna", f"{NS}Person"), ExtractedEntity("Acme", f"{NS}Organization"))
+
+
+def test_dates_are_kept_only_for_temporal_relations() -> None:
+    dated = ExtractedRelation("Anna", f"{NS}worksFor", "Acme", date(2019, 1, 1), date(2021, 12, 31))
+    plain = ExtractedRelation("Acme", f"{NS}partnerOf", "Acme", date(2019, 1, 1))
+
+    checked = temporal_ontology().check(Extraction(PEOPLE, (dated,)))
+    undated = sample_ontology().check(Extraction(PEOPLE, (dated,)))
+    ignored = temporal_ontology().check(Extraction(PEOPLE, (plain,)))
+
+    assert (checked.relations[0].valid_from, checked.relations[0].valid_to) == (date(2019, 1, 1), date(2021, 12, 31))
+    assert undated.relations[0].valid_from is None
+    assert all(r.valid_from is None for r in ignored.relations)
+
+
+def test_a_period_ending_before_it_starts_is_rejected() -> None:
+    backwards = ExtractedRelation("Anna", f"{NS}worksFor", "Acme", date(2022, 1, 1), date(2020, 1, 1))
+
+    checked = temporal_ontology().check(Extraction(PEOPLE, (backwards,)))
+
+    assert checked.relations == ()
+    assert checked.rejections[0].reason == "valid_from is after valid_to"
+
+
+def test_validity_on_a_day_treats_missing_bounds_as_open() -> None:
+    relation = RelationView(1, f"{NS}worksFor", 1, 2, (), date(2019, 1, 1), date(2021, 12, 31))
+    open_ended = RelationView(2, f"{NS}worksFor", 1, 2, (), date(2023, 1, 1))
+
+    assert relation.valid_on(date(2020, 6, 1))
+    assert not relation.valid_on(date(2022, 1, 1))
+    assert not open_ended.valid_on(date(2022, 12, 31))
+    assert open_ended.valid_on(date(2030, 1, 1))
+    assert RelationView(3, "x", 1, 2).valid_on(date(1900, 1, 1))

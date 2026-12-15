@@ -31,6 +31,20 @@ reranker score, channel `rerank`). Providers:
 Answers (`/api/answer`) use the reranked hits. Whether a reranker pays off is measured: with one configured,
 `kb eval` also reports `recall@k_without_rerank` and `mrr_without_rerank` on the same cases.
 
+## Global questions
+
+"What are the main areas of the business?" is not about a few entities: its answer is spread over the graph.
+The worker (`detect_communities` every `COMMUNITY_MINUTES`, or `kb communities`) finds communities of densely
+connected entities (Louvain, two levels: fine and coarse, deterministic) and summarizes each community of at
+least `COMMUNITY_MIN_SIZE` entities once from its facts (`LLM_CONTEXT_MODEL`, or the fact list offline). A
+community is summarized again only when its set of facts changes.
+
+`/api/answer` with `mode: global` answers from the summaries of the communities most related to the question
+(cited as `community:<id>`, negative ids); `auto` (default) picks global for overview questions ("główne
+obszary", "podsumuj", "overview", ...) and local otherwise. A summary is shown only to a caller who can read
+at least one proof of every fact in it, so restricted facts never leak through summaries; with many restricted
+facts, public callers see fewer communities.
+
 ## Access control
 
 Bearer JWTs from `AUTH_ISSUER` (JWKS), audience `AUTH_AUDIENCE`; scopes from `scope`/`scp`, ACL groups from

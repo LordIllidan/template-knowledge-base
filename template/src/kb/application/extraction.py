@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from kb.application.ports import DocumentStore, Embedder, GraphIndex, KnowledgeStore, LanguageModel
 from kb.application.sources import SourcesConfig
+from kb.domain.model import CheckedExtraction
 from kb.domain.ontology import Ontology
 from kb.domain.text import normalize_label
 
@@ -58,7 +59,13 @@ class ExtractionService:
 
         scope = self._sources.ontology_for(profile, self._ontology)
         checked = scope.check(self._model.extract(f"{chunk.heading}\n\n{chunk.content}".strip(), scope))
+        entities, relations = self.store_facts(chunk_id, checked, self._extractor)
+        self._knowledge.save_rejections(chunk_id, self._extractor, checked.rejections)
+        return ExtractionReport(chunk_id, False, entities, relations, len(checked.rejections))
 
+    def store_facts(self, chunk_id: int, checked: CheckedExtraction, extractor: str) -> tuple[int, int]:
+        """Entities (normalized to SKOS concepts), relations and their evidence in `chunk_id`, projected to the
+        graph. Used by extraction and by the curator accepting a fact. Returns (entities, relations)."""
         entity_ids: dict[str, int] = {}
         created: list[int] = []
         for entity in checked.entities:
@@ -71,15 +78,18 @@ class ExtractionService:
 
         relation_ids = [
             self._knowledge.upsert_relation(
-                fact.relation_iri, entity_ids[normalize_label(fact.subject)], entity_ids[normalize_label(fact.object)]
+                fact.relation_iri,
+                entity_ids[normalize_label(fact.subject)],
+                entity_ids[normalize_label(fact.object)],
+                fact.valid_from,
+                fact.valid_to,
             )
             for fact in checked.relations
         ]
-        self._knowledge.add_evidence(chunk_id, self._extractor, list(entity_ids.values()), relation_ids)
-        self._knowledge.save_rejections(chunk_id, self._extractor, checked.rejections)
+        self._knowledge.add_evidence(chunk_id, extractor, list(entity_ids.values()), relation_ids)
         self._graph.upsert(list(entity_ids.values()), self._knowledge.relation_endpoints(relation_ids))
         self._embed_entities(created)
-        return ExtractionReport(chunk_id, False, len(entity_ids), len(relation_ids), len(checked.rejections))
+        return len(entity_ids), len(relation_ids)
 
     def _embed_entities(self, entity_ids: list[int]) -> None:
         if not entity_ids:

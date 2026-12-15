@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import date
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +41,9 @@ class ExtractedRelation:
     subject: str
     relation_iri: str
     object: str
+    # Validity period of temporal relations (ontology: kbs:temporal), ISO dates; None = unknown/open.
+    valid_from: date | None = None
+    valid_to: date | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,10 +54,12 @@ class Extraction:
 
 @dataclass(frozen=True, slots=True)
 class Rejection:
-    """A fact the ontology does not allow; kept for human review instead of entering the graph."""
+    """A fact the ontology does not allow; kept for human review instead of entering the graph. `fact` is the
+    part of the extraction that produced it, so a curator can accept it once the ontology allows it."""
 
     item: str
     reason: str
+    fact: Extraction = Extraction()
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +95,12 @@ class RelationView:
     subject_id: int
     object_id: int
     evidence_chunk_ids: tuple[int, ...] = ()
+    valid_from: date | None = None
+    valid_to: date | None = None
+
+    def valid_on(self, day: date) -> bool:
+        """True unless the relation is known to start after or end before `day`."""
+        return (self.valid_from is None or self.valid_from <= day) and (self.valid_to is None or day <= self.valid_to)
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,3 +150,32 @@ class MergeOutcome:
 
     moved_relation_ids: tuple[int, ...]
     removed_relation_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RejectedFact:
+    id: int
+    chunk_id: int
+    item: str
+    reason: str
+    fact: Extraction
+    status: str = "open"
+
+
+@dataclass(frozen=True, slots=True)
+class Community:
+    """Densely connected entities (one detection level) with a summary of their facts. `proofs[i]` are the
+    chunks proving `relation_ids[i]`: the summary may be shown only to callers who can read at least one proof
+    of every fact (it may mention any of them)."""
+
+    id: int
+    level: int
+    key: str
+    title: str
+    summary: str
+    entity_ids: tuple[int, ...]
+    relation_ids: tuple[int, ...]
+    proofs: tuple[tuple[int, ...], ...]
+
+    def readable_with(self, chunk_ids: set[int]) -> bool:
+        return all(any(c in chunk_ids for c in proof) for proof in self.proofs)

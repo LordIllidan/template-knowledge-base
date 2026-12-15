@@ -44,3 +44,38 @@ checked by `just ontology`, versioned with `owl:versionInfo`.
 Prefer reusing well-known vocabularies (schema.org, Dublin Core, FIBO, domain standards) through
 `rdfs:subClassOf` / `skos:exactMatch` to inventing names. Keep the ontology small: a class earns its place
 when questions need to filter or traverse by it.
+
+## Versions
+
+The stored facts were extracted with some version of the ontology; changing it must say what happens to them.
+
+- `kb ontology fingerprint`: a hash of the structure (classes, hierarchy, relations with domain/range and
+  flags, concepts tied to classes, replacements) by local name, the same in every namespace. Labels and
+  definitions are not structure.
+- `ontology/CHANGELOG.md` must list the current fingerprint: `just ontology` fails otherwise. A structural
+  change is a reviewed decision, not a side effect.
+- Rename a class or relation: keep the old one with `owl:deprecated true` and `dcterms:isReplacedBy <new>`.
+  Deprecated types are not extracted any more.
+- After deploying: `kb ontology diff` lists added, removed and renamed types and how many stored facts each
+  touches (exit 1 while the stored facts are behind); `kb ontology migrate`:
+  - renamed types: entities and relations move to the new type (same-name entities merge, duplicate
+    relations collapse with their evidence);
+  - removed types: their facts become rejected facts for the curator (docs/references/curation.md), are
+    deleted, and their chunks are extracted again by the worker's backfill;
+  - the AGE projection is rebuilt and the new snapshot (`ontology_snapshot`) recorded. The first run only
+    records the baseline.
+- Added types need no migration; bump `EXTRACTOR_VERSION` to re-extract existing documents with them.
+
+## Temporal relations
+
+Some facts hold for a period: employment, partnership. Mark such a relation `kbs:temporal true`
+(`@prefix kbs: <urn:kb:schema#>`); the fingerprint changes, so it needs a changelog entry.
+
+- Extraction may give `valid_from` / `valid_to` (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`: a year or month becomes its
+  first day as a start, its last day as an end). Dates on other relations are ignored; a period ending before
+  it starts is rejected.
+- One stored relation per (type, subject, object): a later extraction stating a bound overrides that bound.
+  A fact that was true twice (left and came back) keeps one period; model it as two relations if it matters.
+- `as_of` (API `/api/graph/expand`, `/api/graph/paths`, MCP `expand_entity`) keeps only relations valid that
+  day; unknown bounds count as open. Relations without dates are always included.
+

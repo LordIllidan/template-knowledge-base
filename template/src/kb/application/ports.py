@@ -3,10 +3,11 @@ in-memory fakes in tests/unit/fakes.py."""
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Protocol
 
 from kb.domain.model import (
+    Community,
     EntityView,
     Extraction,
     Judgement,
@@ -14,11 +15,13 @@ from kb.domain.model import (
     MergeOutcome,
     ParsedDocument,
     Principal,
+    RejectedFact,
     Rejection,
     RelationView,
     SearchHit,
 )
 from kb.domain.ontology import Ontology
+from kb.domain.ontology_versions import OntologySnapshot
 from kb.domain.text import TextChunk
 
 
@@ -140,9 +143,81 @@ class EntityResolutionStore(Protocol):
 
     def reject_merge_candidate(self, candidate_id: int, decided_by: str) -> bool: ...
 
-    def merge_entities(self, entity_id: int, target_id: int, decided_by: str) -> MergeOutcome:
-        """Move relations, evidence, aliases and the concept of `entity_id` to `target_id`, delete it, log it."""
+    def merge_entities(
+        self, entity_id: int, target_id: int, decided_by: str, *, across_classes: bool = False
+    ) -> MergeOutcome:
+        """Move relations, evidence, aliases and the concept of `entity_id` to `target_id`, delete it, log it.
+        `across_classes` only for an ontology migration renaming the class of `entity_id` to the target's."""
         ...
+
+
+class OntologyStore(Protocol):
+    def latest_snapshot(self) -> OntologySnapshot | None: ...
+
+    def save_snapshot(self, snapshot: OntologySnapshot) -> None: ...
+
+    def count_facts(self, type_iris: Sequence[str]) -> dict[str, int]:
+        """Entities per class IRI and relations per relation IRI (only the given ones)."""
+        ...
+
+    def rename_class(self, old: str, new: str) -> list[tuple[int, int]]:
+        """Move entities to the new class; (entity, existing) pairs that collide with an entity of the same
+        name in the new class are returned for merging."""
+        ...
+
+    def rename_relation(self, old: str, new: str) -> None:
+        """Move relations to the new type; duplicates collapse with their evidence."""
+        ...
+
+    def retire_types(self, class_iris: Sequence[str], relation_iris: Sequence[str], reason: str) -> list[int]:
+        """Turn the facts of removed types into rejected facts (for the curator), delete them, and return the
+        chunks that proved them."""
+        ...
+
+    def forget_extractions(self, chunk_ids: Sequence[int]) -> None:
+        """Mark chunks as not extracted, so the worker's backfill extracts them again."""
+        ...
+
+
+class CommunityDetector(Protocol):
+    def detect(self, edges: Sequence[tuple[int, int]]) -> list[list[set[int]]]:
+        """Communities of entity ids per level, finest first (at most a few levels)."""
+        ...
+
+
+class CommunitySummarizer(Protocol):
+    @property
+    def version(self) -> str: ...
+
+    def summarize(self, facts: Sequence[str]) -> tuple[str, str]:
+        """(title, summary) of a community described by its facts ("subject — relation — object")."""
+        ...
+
+
+class CommunityStore(Protocol):
+    def all_relations(self) -> list[RelationView]: ...
+
+    def evidence_chunks(self, relation_ids: Sequence[int]) -> dict[int, tuple[int, ...]]: ...
+
+    def has_community(self, level: int, key: str) -> bool: ...
+
+    def save_community(self, community: Community) -> None: ...
+
+    def delete_communities_except(self, level: int, keys: Sequence[str]) -> None: ...
+
+    def communities(self, level: int) -> list[Community]: ...
+
+
+class CurationStore(Protocol):
+    def rejected_facts(self, status: str, limit: int, offset: int = 0) -> list[RejectedFact]: ...
+
+    def rejected_fact(self, fact_id: int) -> RejectedFact | None: ...
+
+    def decide_rejected_fact(self, fact_id: int, status: str, curator: str) -> bool:
+        """Close an open rejected fact as accepted or dismissed; False when it is not open."""
+        ...
+
+    def log_curation(self, curator: str, action: str, target: str, detail: Mapping[str, Any]) -> None: ...
 
 
 class AnswerJudge(Protocol):
@@ -199,7 +274,14 @@ class KnowledgeStore(Protocol):
         the flag says whether it was created."""
         ...
 
-    def upsert_relation(self, relation_iri: str, subject_id: int, object_id: int) -> int: ...
+    def upsert_relation(
+        self,
+        relation_iri: str,
+        subject_id: int,
+        object_id: int,
+        valid_from: date | None = None,
+        valid_to: date | None = None,
+    ) -> int: ...
 
     def add_evidence(
         self, chunk_id: int, extractor: str, entity_ids: Sequence[int], relation_ids: Sequence[int]

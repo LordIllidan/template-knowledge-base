@@ -1,8 +1,11 @@
 """Request and response bodies of the HTTP API (the contract in docs/api/openapi.json)."""
 
+from datetime import date
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
-from kb.domain.model import Answer, EntityView, RelationView, SearchHit, Subgraph
+from kb.domain.model import Answer, EntityView, MergeCandidate, RejectedFact, RelationView, SearchHit, Subgraph
 from kb.domain.ontology import Ontology, local_name
 
 
@@ -21,10 +24,16 @@ class ExpandRequest(_Body):
     hops: int = Field(default=2, ge=1, le=3)
     relations: list[str] = Field(default_factory=list, description="Relation IRIs to follow (empty = all)")
     limit: int = Field(default=50, ge=1, le=200)
+    as_of: date | None = Field(default=None, description="Only relations valid on this day (temporal relations)")
 
 
 class AnswerRequest(_Body):
     question: str = Field(min_length=1, max_length=2000)
+    mode: Literal["local", "global", "auto"] = Field(
+        default="auto",
+        description="local: passages and facts around the question; global: summaries of graph communities "
+        "(overview questions); auto: global for overview questions, local otherwise",
+    )
 
 
 class Hit(BaseModel):
@@ -66,6 +75,8 @@ class Relation(BaseModel):
     subject_id: int
     object_id: int
     evidence_chunk_ids: list[int]
+    valid_from: date | None = None
+    valid_to: date | None = None
 
     @classmethod
     def of(cls, relation: RelationView) -> "Relation":
@@ -75,6 +86,8 @@ class Relation(BaseModel):
             subject_id=relation.subject_id,
             object_id=relation.object_id,
             evidence_chunk_ids=list(relation.evidence_chunk_ids),
+            valid_from=relation.valid_from,
+            valid_to=relation.valid_to,
         )
 
 
@@ -152,3 +165,55 @@ class OntologyResponse(BaseModel):
 class SyncAccepted(BaseModel):
     source_id: str
     status: str = "queued"
+
+
+class RejectedFactItem(BaseModel):
+    id: int
+    chunk_id: int
+    item: str
+    reason: str
+    status: str
+    entities: list[list[str]] = Field(description="[name, class IRI] as extracted")
+    relations: list[list[str]] = Field(description="[subject, relation IRI, object] as extracted")
+
+    @classmethod
+    def of(cls, fact: RejectedFact) -> "RejectedFactItem":
+        return cls(
+            id=fact.id,
+            chunk_id=fact.chunk_id,
+            item=fact.item,
+            reason=fact.reason,
+            status=fact.status,
+            entities=[[e.name, e.class_iri] for e in fact.fact.entities],
+            relations=[[r.subject, r.relation_iri, r.object] for r in fact.fact.relations],
+        )
+
+
+class MergeCandidateItem(BaseModel):
+    id: int
+    entity: Entity
+    target: Entity
+    score: float
+    reason: str
+    status: str
+
+    @classmethod
+    def of(cls, candidate: MergeCandidate) -> "MergeCandidateItem":
+        return cls(
+            id=candidate.id,
+            entity=Entity.of(candidate.entity),
+            target=Entity.of(candidate.target),
+            score=candidate.score,
+            reason=candidate.reason,
+            status=candidate.status,
+        )
+
+
+class AcceptedFact(BaseModel):
+    entities: int
+    relations: int
+
+
+class MergeResult(BaseModel):
+    moved_relation_ids: list[int]
+    removed_relation_ids: list[int]

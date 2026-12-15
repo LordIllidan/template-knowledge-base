@@ -4,12 +4,13 @@ the real adapters."""
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from difflib import SequenceMatcher
 from typing import Any
 
 from kb.application.ports import AnswerDraft, ChunkText, EmbeddingSpace, Job, RawDocument, StoredChunk
 from kb.domain.model import (
+    Community,
     EntityView,
     ExtractedEntity,
     ExtractedRelation,
@@ -19,11 +20,13 @@ from kb.domain.model import (
     MergeOutcome,
     ParsedDocument,
     Principal,
+    RejectedFact,
     Rejection,
     RelationView,
     SearchHit,
 )
 from kb.domain.ontology import Concept, Ontology, OntologyClass, OntologyRelation
+from kb.domain.ontology_versions import OntologySnapshot
 from kb.domain.text import TextChunk, normalize_label, phrase_key
 
 NS = "https://example.org/test#"
@@ -219,6 +222,11 @@ class InMemoryKnowledgeBase:
         self.aliases: dict[tuple[str, str], int] = {}
         self.merge_proposals: dict[int, MergeCandidate] = {}
         self.merge_log: list[tuple[int, int, str]] = []
+        self.curation_log: list[tuple[str, str, str]] = []
+        self.snapshots: list[OntologySnapshot] = []
+        self.saved_communities: dict[int, Community] = {}
+        self.forgotten: list[int] = []
+        self.rejected: dict[int, RejectedFact] = {}
         self.runs: set[tuple[int, str]] = set()
         self.rejections: list[tuple[int, Rejection]] = []
         self._ids = 0
@@ -331,11 +339,21 @@ class InMemoryKnowledgeBase:
         self.entities_by_id[new.id] = new
         return new.id, True
 
-    def upsert_relation(self, relation_iri: str, subject_id: int, object_id: int) -> int:
+    def upsert_relation(
+        self,
+        relation_iri: str,
+        subject_id: int,
+        object_id: int,
+        valid_from: date | None = None,
+        valid_to: date | None = None,
+    ) -> int:
         for r in self.relations.values():
             if (r.relation_iri, r.subject_id, r.object_id) == (relation_iri, subject_id, object_id):
+                self.relations[r.id] = replace(
+                    r, valid_from=valid_from or r.valid_from, valid_to=valid_to or r.valid_to
+                )
                 return r.id
-        new = RelationView(self._next(), relation_iri, subject_id, object_id)
+        new = RelationView(self._next(), relation_iri, subject_id, object_id, (), valid_from, valid_to)
         self.relations[new.id] = new
         return new.id
 
@@ -348,6 +366,102 @@ class InMemoryKnowledgeBase:
 
     def save_rejections(self, chunk_id: int, extractor: str, rejections: Sequence[Rejection]) -> None:
         self.rejections += [(chunk_id, r) for r in rejections]
+        for r in rejections:
+            fact_id = self._next()
+            self.rejected[fact_id] = RejectedFact(fact_id, chunk_id, r.item, r.reason, r.fact)
+
+    # CommunityStore
+    def all_relations(self) -> list[RelationView]:
+        return list(self.relations.values())
+
+    def evidence_chunks(self, relation_ids: Sequence[int]) -> dict[int, tuple[int, ...]]:
+        found: dict[int, set[int]] = {}
+        for e in self.evidence:
+            if e.relation_id is not None and e.relation_id in relation_ids:
+                found.setdefault(e.relation_id, set()).add(e.chunk_id)
+        return {i: tuple(sorted(c)) for i, c in found.items()}
+
+    def has_community(self, level: int, key: str) -> bool:
+        return any((c.level, c.key) == (level, key) for c in self.saved_communities.values())
+
+    def save_community(self, community: Community) -> None:
+        if not self.has_community(community.level, community.key):
+            community_id = self._next()
+            self.saved_communities[community_id] = replace(community, id=community_id)
+
+    def delete_communities_except(self, level: int, keys: Sequence[str]) -> None:
+        self.saved_communities = {i: c for i, c in self.saved_communities.items() if c.level != level or c.key in keys}
+
+    def communities(self, level: int) -> list[Community]:
+        return [c for c in self.saved_communities.values() if c.level == level]
+
+    # OntologyStore
+    def latest_snapshot(self) -> OntologySnapshot | None:
+        return self.snapshots[-1] if self.snapshots else None
+
+    def save_snapshot(self, snapshot: OntologySnapshot) -> None:
+        self.snapshots.append(snapshot)
+
+    def count_facts(self, type_iris: Sequence[str]) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for iri in [e.class_iri for e in self.entities_by_id.values()] + [
+            r.relation_iri for r in self.relations.values()
+        ]:
+            if iri in type_iris:
+                counts[iri] = counts.get(iri, 0) + 1
+        return counts
+
+    def rename_class(self, old: str, new: str) -> list[tuple[int, int]]:
+        existing = {normalize_label(e.name): e.id for e in self.entities_by_id.values() if e.class_iri == new}
+        collisions = []
+        for entity in [e for e in self.entities_by_id.values() if e.class_iri == old]:
+            target = existing.get(normalize_label(entity.name))
+            if target is None:
+                self.entities_by_id[entity.id] = replace(entity, class_iri=new)
+            else:
+                collisions.append((entity.id, target))
+        return collisions
+
+    def rename_relation(self, old: str, new: str) -> None:
+        for relation in [r for r in self.relations.values() if r.relation_iri == old]:
+            self.relations[relation.id] = replace(relation, relation_iri=new)
+
+    def retire_types(self, class_iris: Sequence[str], relation_iris: Sequence[str], reason: str) -> list[int]:
+        doomed_entities = {e.id for e in self.entities_by_id.values() if e.class_iri in class_iris}
+        doomed = {
+            r.id
+            for r in self.relations.values()
+            if r.relation_iri in relation_iris or {r.subject_id, r.object_id} & doomed_entities
+        }
+        chunks = sorted(
+            {e.chunk_id for e in self.evidence if e.relation_id in doomed or e.entity_id in doomed_entities}
+        )
+        for chunk_id in chunks:
+            self.save_rejections(chunk_id, "ontology-migrate", [Rejection("retired", reason)])
+        self.relations = {i: r for i, r in self.relations.items() if i not in doomed}
+        self.entities_by_id = {i: e for i, e in self.entities_by_id.items() if i not in doomed_entities}
+        return chunks
+
+    def forget_extractions(self, chunk_ids: Sequence[int]) -> None:
+        self.forgotten += list(chunk_ids)
+        self.runs = {(c, x) for c, x in self.runs if c not in chunk_ids}
+
+    # CurationStore
+    def rejected_facts(self, status: str, limit: int, offset: int = 0) -> list[RejectedFact]:
+        return [f for f in self.rejected.values() if f.status == status][offset : offset + limit]
+
+    def rejected_fact(self, fact_id: int) -> RejectedFact | None:
+        return self.rejected.get(fact_id)
+
+    def decide_rejected_fact(self, fact_id: int, status: str, curator: str) -> bool:
+        fact = self.rejected.get(fact_id)
+        if fact is None or fact.status != "open":
+            return False
+        self.rejected[fact_id] = replace(fact, status=status)
+        return True
+
+    def log_curation(self, curator: str, action: str, target: str, detail: Mapping[str, Any]) -> None:
+        self.curation_log.append((curator, action, target))
 
     def prune_orphans(self) -> tuple[list[int], list[int]]:
         proven_relations = {e.relation_id for e in self.evidence}
@@ -414,9 +528,11 @@ class InMemoryKnowledgeBase:
         self.merge_proposals[candidate_id] = replace(candidate, status="rejected")
         return True
 
-    def merge_entities(self, entity_id: int, target_id: int, decided_by: str) -> MergeOutcome:
+    def merge_entities(
+        self, entity_id: int, target_id: int, decided_by: str, *, across_classes: bool = False
+    ) -> MergeOutcome:
         merged, target = self.entities_by_id[entity_id], self.entities_by_id[target_id]
-        if merged.class_iri != target.class_iri:
+        if merged.class_iri != target.class_iri and not across_classes:
             raise ValueError("entities of different classes cannot be merged")
         moved: list[int] = []
         removed: list[int] = []
@@ -444,7 +560,7 @@ class InMemoryKnowledgeBase:
             if evidence.entity_id == entity_id:
                 evidence.entity_id = target_id
         self.aliases = {k: target_id if v == entity_id else v for k, v in self.aliases.items()}
-        self.aliases[(merged.class_iri, normalize_label(merged.name))] = target_id
+        self.aliases[(target.class_iri, normalize_label(merged.name))] = target_id
         del self.entities_by_id[entity_id]
         self.merge_proposals = {
             i: c for i, c in self.merge_proposals.items() if entity_id not in (c.entity.id, c.target.id)
@@ -614,3 +730,15 @@ def extraction(entities: Sequence[tuple[str, str]], relations: Sequence[tuple[st
         tuple(ExtractedEntity(name, f"{NS}{cls}") for name, cls in entities),
         tuple(ExtractedRelation(s, f"{NS}{rel}", o) for s, rel, o in relations),
     )
+
+
+class ComponentDetector:
+    """Connected components as the only level (communities without Louvain)."""
+
+    def detect(self, edges: Sequence[tuple[int, int]]) -> list[list[set[int]]]:
+        groups: list[set[int]] = []
+        for a, b in edges:
+            joined = [g for g in groups if a in g or b in g]
+            merged = {a, b}.union(*joined)
+            groups = [g for g in groups if g not in joined] + [merged]
+        return [sorted(groups, key=min)] if groups else []

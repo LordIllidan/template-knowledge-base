@@ -3,6 +3,7 @@ embeddings over HTTP, connectors, the MCP server and the CLI."""
 
 import asyncio
 import json
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,15 +19,18 @@ from kb.domain.model import SearchHit
 from kb.infrastructure.connectors import FilesystemConnector, HttpConnector
 from kb.infrastructure.embedders import OpenAICompatibleEmbedder
 from kb.infrastructure.llm import (
+    ClaudeCommunitySummarizer,
     ClaudeContextualizer,
     ClaudeJudge,
     ClaudeLanguageModel,
+    FactListSummarizer,
     NoLanguageModel,
     RecordedLanguageModel,
     TitleContextualizer,
     extraction_schema,
     ontology_brief,
     parse_extraction,
+    parse_partial_date,
 )
 from kb.infrastructure.ontology_rdf import load_ontology
 from kb.infrastructure.rerankers import ClaudeReranker, HttpReranker
@@ -65,8 +69,20 @@ def test_extraction_schema_allows_only_ontology_types() -> None:
     entity_types = schema["properties"]["entities"]["items"]["properties"]["type"]["enum"]
     relation_types = schema["properties"]["relations"]["items"]["properties"]["relation"]["enum"]
     assert {"Person", "Organization", "Product"} <= set(entity_types)
-    assert "worksFor (Person -> Organization)" in ontology_brief(ONTOLOGY)
+    assert "worksFor (Person -> Organization, dated)" in ontology_brief(ONTOLOGY)
     assert "worksFor" in relation_types
+
+
+def test_partial_dates_become_period_bounds() -> None:
+    assert parse_partial_date("2019") == date(2019, 1, 1)
+    assert parse_partial_date("2019", end=True) == date(2019, 12, 31)
+    assert parse_partial_date("2019-02", end=True) == date(2019, 2, 28)
+    assert parse_partial_date("2019-12", end=True) == date(2019, 12, 31)
+    assert parse_partial_date("2019-05-14") == date(2019, 5, 14)
+    assert parse_partial_date("wczoraj") is None
+    assert parse_partial_date(None) is None
+    data = {"relations": [{"subject": "A", "relation": "worksFor", "object": "B", "valid_from": "2020-03"}]}
+    assert parse_extraction(data, ONTOLOGY).relations[0].valid_from == date(2020, 3, 1)
 
 
 def test_model_output_is_mapped_back_to_iris() -> None:
@@ -212,6 +228,9 @@ def test_mcp_tools_answer_from_the_knowledge_base(kb: Container) -> None:
     assert '"grounded": true' in asyncio.run(call("answer", {"question": "Ile trwa gwarancja?"}))
     assert "worksFor" in asyncio.run(call("ontology", {}))
     assert "[]" in asyncio.run(call("path_between", {"from_entity_id": -1, "to_entity_id": -2}))
+    queue = asyncio.run(call("curation_queue", {"limit": 5}))
+    assert '"rejected_facts"' in queue
+    assert '"merge_candidates"' in queue
 
 
 def test_cli_checks_ontology_runs_eval_and_rebuilds_the_graph(
@@ -228,6 +247,10 @@ def test_cli_checks_ontology_runs_eval_and_rebuilds_the_graph(
     assert main(["graph-rebuild"]) == 0
     assert main(["worker", "--once"]) == 0
     assert "recall@" in capsys.readouterr().out
+    assert main(["ontology", "fingerprint"]) == 0
+    assert main(["ontology", "migrate"]) == 0
+    assert main(["ontology", "diff"]) == 0
+    assert main(["communities"]) == 0
     assert main(["entities", "find"]) == 0
     assert main(["entities", "list", "--status", "rejected"]) == 0
     assert "new candidates:" in capsys.readouterr().out
@@ -315,3 +338,13 @@ def test_claude_contextualizer_caches_the_document_prefix() -> None:
     assert contextualizer.version == "claude:claude-haiku-5-5:v1"
     assert ClaudeContextualizer("m", stub_client("x", "refusal")).contexts("t", "d", ["c"]) == [""]
     assert TitleContextualizer().contexts("Gwarancja", "d", ["a"]) == ["Dokument: Gwarancja"]
+
+
+def test_community_summarizers_give_a_title_and_a_summary() -> None:
+    client = stub_client(json.dumps({"title": "Nordwind i pompy", "summary": "Nordwind produkuje pompy."}))
+    summarizer = ClaudeCommunitySummarizer("claude-haiku-5-5", client)
+
+    assert summarizer.summarize(["Nordwind — produkuje — Aura 12"]) == ("Nordwind i pompy", "Nordwind produkuje pompy.")
+    assert "<facts>" in client.messages.requests[0]["messages"][0]["content"]
+    assert summarizer.version == "claude:claude-haiku-5-5:v1"
+    assert FactListSummarizer().summarize(["A — x — B", "A — y — C"]) == ("A, B, C", "A — x — B. A — y — C.")

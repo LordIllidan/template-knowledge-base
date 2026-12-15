@@ -4,10 +4,12 @@
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix skos: <http://www.w3.org/2004/02/skos/core#> .
 @prefix vann: <http://purl.org/vocab/vann/> .
+@prefix kbs: <urn:kb:schema#> .
 
 # Domain ontology (OWL): entity classes and the relations allowed between them. Extraction may only produce
 # these; every class and relation needs labels @pl and @en and a skos:definition (`kb ontology lint`).
-# Change it like code: a PR, a review, then `kb ontology impact` shows which stored facts it affects.
+# kbs:temporal true marks relations that hold for a period (extraction dates them; queries take as_of).
+# Change it like code: a PR, an entry in ontology/CHANGELOG.md, then `kb ontology diff` / `migrate`.
 
 <[[ ontology_namespace ]]> a owl:Ontology ;
     rdfs:label "[[ domain ]] ontology"@en ;
@@ -48,7 +50,8 @@
     rdfs:label "pracuje dla"@pl, "works for"@en ;
     skos:definition "Osoba jest zatrudniona w organizacji albo dla niej pracuje."@pl ;
     rdfs:domain :Person ;
-    rdfs:range :Organization .
+    rdfs:range :Organization ;
+    kbs:temporal true .
 
 :manufactures a owl:ObjectProperty ;
     rdfs:label "produkuje"@pl, "manufactures"@en ;
@@ -78,4 +81,5 @@
     rdfs:label "jest partnerem"@pl, "partner of"@en ;
     skos:definition "Dwie organizacje współpracują na podstawie umowy partnerskiej."@pl ;
     rdfs:domain :Organization ;
-    rdfs:range :Organization .
+    rdfs:range :Organization ;
+    kbs:temporal true .
