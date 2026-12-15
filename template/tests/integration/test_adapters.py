@@ -18,10 +18,12 @@ from kb.domain.model import SearchHit
 from kb.infrastructure.connectors import FilesystemConnector, HttpConnector
 from kb.infrastructure.embedders import OpenAICompatibleEmbedder
 from kb.infrastructure.llm import (
+    ClaudeContextualizer,
     ClaudeJudge,
     ClaudeLanguageModel,
     NoLanguageModel,
     RecordedLanguageModel,
+    TitleContextualizer,
     extraction_schema,
     ontology_brief,
     parse_extraction,
@@ -291,3 +293,19 @@ def test_claude_reranker_scores_numbered_passages() -> None:
     assert '<passage id="1">\ndrugi\n</passage>' in request["messages"][0]["content"]
     assert scores == [1.0, 0.8]
     assert reranker.scores("q", []) == []
+
+
+def test_claude_contextualizer_caches_the_document_prefix() -> None:
+    client = stub_client("Fragment polityki gwarancyjnej Nordwind o czasie reakcji serwisu.")
+    contextualizer = ClaudeContextualizer("claude-haiku-5-5", client)
+
+    contexts = contextualizer.contexts("Gwarancja", "# Gwarancja\n\nCała treść.", ["Serwis w 48 h.", "Pięć lat."])
+
+    first, second = client.messages.requests
+    assert first["messages"][0]["content"][0] == second["messages"][0]["content"][0]
+    assert first["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "Serwis w 48 h." in first["messages"][0]["content"][1]["text"]
+    assert contexts == ["Fragment polityki gwarancyjnej Nordwind o czasie reakcji serwisu."] * 2
+    assert contextualizer.version == "claude:claude-haiku-5-5:v1"
+    assert ClaudeContextualizer("m", stub_client("x", "refusal")).contexts("t", "d", ["c"]) == [""]
+    assert TitleContextualizer().contexts("Gwarancja", "d", ["a"]) == ["Dokument: Gwarancja"]

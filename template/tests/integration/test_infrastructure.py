@@ -7,8 +7,9 @@ from pypdf import PdfWriter
 from rdflib import RDF, URIRef
 
 from kb.application.ports import EmbeddingSpace, RawDocument
-from kb.domain.model import EntityView, RelationView
+from kb.domain.model import EntityView, ParsedDocument, Principal, RelationView
 from kb.domain.ontology import local_name
+from kb.domain.text import TextChunk
 from kb.infrastructure.db import Database
 from kb.infrastructure.embedders import HashEmbedder
 from kb.infrastructure.migrations import migrate
@@ -131,3 +132,19 @@ def test_shacl_reports_facts_that_break_the_shapes() -> None:
     assert (URIRef("urn:kb:entity:1"), RDF.type, URIRef(f"{ns}Organization")) in graph
     assert not conforms
     assert "najwyżej jedną siedzibę" in report
+
+
+def test_chunk_context_is_searchable_but_kept_apart_from_the_content(database: Database) -> None:
+    store = PostgresStore(database)
+    store.ensure_source("ctx", "filesystem")
+    document_id = store.save_document("ctx", ParsedDocument("ctx.md", "Ctx", "Treść bez kontekstu.", ()))
+    (chunk_id,) = store.apply_chunk_changes(document_id, {}, [TextChunk(0, "", "Treść bez kontekstu.", "h")], [], "d")
+
+    store.set_chunk_contexts({chunk_id: "Regulamin reklamacji kotłowni"}, "test:v1")
+
+    assert chunk_id in store.text_search(["kotłowni"], Principal("u"), 10)
+    assert store.chunk_texts([chunk_id])[0].context == "Regulamin reklamacji kotłowni"
+    assert store.chunks_of(document_id)[0].context_version == "test:v1"
+    assert store.hits([chunk_id], Principal("u"))[0].content == "Treść bez kontekstu."
+    assert store.delete_missing_documents("ctx", set()) == 1  # the database is shared by the session
+    database.close()

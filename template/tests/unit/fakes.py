@@ -137,6 +137,16 @@ class FakeLanguageModel:
 
 
 @dataclass
+class FakeContextualizer:
+    version: str = "fake-v1"
+    calls: list[list[str]] = field(default_factory=list[list[str]])
+
+    def contexts(self, title: str, document: str, chunks: Sequence[str]) -> list[str]:
+        self.calls.append(list(chunks))
+        return [f"kontekst {title} {self.version}" for _ in chunks]
+
+
+@dataclass
 class FakeReranker:
     """Scores passages by how many of the `favourite` words they contain; records what it was shown."""
 
@@ -179,6 +189,8 @@ class _Chunk:
     heading: str
     content: str
     content_hash: str
+    context: str = ""
+    context_version: str = ""
 
 
 @dataclass
@@ -234,7 +246,7 @@ class InMemoryKnowledgeBase:
 
     def chunks_of(self, document_id: int) -> list[StoredChunk]:
         rows = sorted((c for c in self.chunks.values() if c.document_id == document_id), key=lambda c: c.ordinal)
-        return [StoredChunk(c.id, c.ordinal, c.content_hash) for c in rows]
+        return [StoredChunk(c.id, c.ordinal, c.content_hash, c.context_version) for c in rows]
 
     def apply_chunk_changes(
         self,
@@ -273,10 +285,15 @@ class InMemoryKnowledgeBase:
 
     def chunk_texts(self, chunk_ids: Sequence[int]) -> list[ChunkText]:
         return [
-            ChunkText(c.id, self.documents[c.document_id].uri, c.heading, c.content)
+            ChunkText(c.id, self.documents[c.document_id].uri, c.heading, c.content, c.context)
             for i in chunk_ids
             if (c := self.chunks.get(i)) is not None
         ]
+
+    def set_chunk_contexts(self, contexts: Mapping[int, str], version: str) -> None:
+        for chunk_id, context in contexts.items():
+            self.chunks[chunk_id].context = context
+            self.chunks[chunk_id].context_version = version
 
     def store_chunk_embeddings(self, space: EmbeddingSpace, vectors: Mapping[int, Sequence[float]]) -> None:
         for chunk_id, vector in vectors.items():

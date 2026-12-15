@@ -110,9 +110,10 @@ class PostgresStore:
     def chunks_of(self, document_id: int) -> list[StoredChunk]:
         with self._db.transaction() as connection:
             rows = connection.execute(
-                "SELECT id, ordinal, content_hash FROM chunk WHERE document_id = %s ORDER BY ordinal", (document_id,)
+                "SELECT id, ordinal, content_hash, context_version FROM chunk WHERE document_id = %s ORDER BY ordinal",
+                (document_id,),
             ).fetchall()
-        return [StoredChunk(int(r[0]), int(r[1]), str(r[2])) for r in rows]
+        return [StoredChunk(int(r[0]), int(r[1]), str(r[2]), str(r[3])) for r in rows]
 
     def apply_chunk_changes(
         self,
@@ -159,11 +160,20 @@ class PostgresStore:
     def chunk_texts(self, chunk_ids: Sequence[int]) -> list[ChunkText]:
         with self._db.transaction() as connection:
             rows = connection.execute(
-                "SELECT c.id, d.uri, c.heading, c.content FROM chunk c JOIN document d ON d.id = c.document_id "
-                "WHERE c.id = ANY(%s) AND d.deleted_at IS NULL",
+                "SELECT c.id, d.uri, c.heading, c.content, c.context FROM chunk c "
+                "JOIN document d ON d.id = c.document_id WHERE c.id = ANY(%s) AND d.deleted_at IS NULL",
                 (list(chunk_ids),),
             ).fetchall()
-        return [ChunkText(int(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in rows]
+        order = {chunk_id: position for position, chunk_id in enumerate(chunk_ids)}
+        texts = [ChunkText(int(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4])) for r in rows]
+        return sorted(texts, key=lambda t: order[t.id])
+
+    def set_chunk_contexts(self, contexts: Mapping[int, str], version: str) -> None:
+        with self._db.transaction() as connection, connection.cursor() as cursor:
+            cursor.executemany(
+                "UPDATE chunk SET context = %s, context_version = %s WHERE id = %s",
+                [(context, version, chunk_id) for chunk_id, context in contexts.items()],
+            )
 
     def store_chunk_embeddings(self, space: EmbeddingSpace, vectors: Mapping[int, Sequence[float]]) -> None:
         self._store_vectors("chunk_embedding", "chunk_id", space, vectors)
@@ -172,12 +182,12 @@ class PostgresStore:
         with self._db.transaction() as connection:
             space_id = self._space_id(connection, space)
             rows = connection.execute(
-                "SELECT c.id, d.uri, c.heading, c.content FROM chunk c JOIN document d ON d.id = c.document_id "
-                "WHERE d.deleted_at IS NULL AND NOT EXISTS "
+                "SELECT c.id, d.uri, c.heading, c.content, c.context FROM chunk c "
+                "JOIN document d ON d.id = c.document_id WHERE d.deleted_at IS NULL AND NOT EXISTS "
                 "(SELECT 1 FROM chunk_embedding e WHERE e.chunk_id = c.id AND e.space_id = %s) ORDER BY c.id LIMIT %s",
                 (space_id, limit),
             ).fetchall()
-        return [ChunkText(int(r[0]), str(r[1]), str(r[2]), str(r[3])) for r in rows]
+        return [ChunkText(int(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4])) for r in rows]
 
     def chunks_not_extracted(self, extractor: str, limit: int) -> list[tuple[int, str]]:
         with self._db.transaction() as connection:

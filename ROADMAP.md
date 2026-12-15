@@ -27,12 +27,12 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 - [x] Eval: porównanie z/bez rerankera w raporcie live.
 
 ### 1.3 Kontekstowe chunki
-- [ ] Migracja: `chunk.context` (tekst), wliczany do embeddingu i FTS, nie do cytatu.
-- [ ] `sources.yaml`: `contextualize: true` per źródło.
-- [ ] Generacja przez LLM per chunk z cache'owanym promptem dokumentu (prompt caching), wersja w
+- [x] Migracja: `chunk.context` (tekst), wliczany do embeddingu i FTS, nie do cytatu.
+- [x] `sources.yaml`: `contextualize: true` per źródło.
+- [x] Generacja przez LLM per chunk z cache'owanym promptem dokumentu (prompt caching), wersja w
       `CONTEXTUALIZER_VERSION`; zmiana wersji = ponowne przeliczenie.
-- [ ] `RecordedLanguageModel`/`NoLanguageModel`: deterministycznie (nagranie lub tytuł + ścieżka nagłówków).
-- [ ] Testy: zmiana chunka przelicza tylko jego kontekst i embedding.
+- [x] `RecordedLanguageModel`/`NoLanguageModel`: deterministycznie (nagranie lub tytuł + ścieżka nagłówków).
+- [x] Testy: zmiana chunka przelicza tylko jego kontekst i embedding.
 
 ### 1.4 Rozwiązywanie encji
 - [ ] Kandydaci do scalenia: ta sama klasa, podobieństwo nazw (`pg_trgm`) i embeddingów encji.

@@ -42,6 +42,7 @@ class StoredChunk:
     id: int
     ordinal: int
     content_hash: str
+    context_version: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +51,7 @@ class ChunkText:
     document_uri: str
     heading: str
     content: str
+    context: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +99,17 @@ class LanguageModel(Protocol):
         ...
 
 
+class ChunkContextualizer(Protocol):
+    @property
+    def version(self) -> str:
+        """Identifies prompt + model: chunks contextualized by another version are redone."""
+        ...
+
+    def contexts(self, title: str, document: str, chunks: Sequence[str]) -> list[str]:
+        """For each chunk, a short text situating it in the document (aligned with `chunks`)."""
+        ...
+
+
 class Reranker(Protocol):
     def scores(self, query: str, passages: Sequence[str]) -> list[float]:
         """Relevance of each passage to the query (higher = better), aligned with `passages`."""
@@ -139,6 +152,8 @@ class DocumentStore(Protocol):
     def chunk_texts(self, chunk_ids: Sequence[int]) -> list[ChunkText]: ...
 
     def store_chunk_embeddings(self, space: EmbeddingSpace, vectors: Mapping[int, Sequence[float]]) -> None: ...
+
+    def set_chunk_contexts(self, contexts: Mapping[int, str], version: str) -> None: ...
 
     def chunks_without_embedding(self, space: EmbeddingSpace, limit: int) -> list[ChunkText]: ...
 

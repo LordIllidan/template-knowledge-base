@@ -4,9 +4,11 @@ removed one takes its facts with it (relations live only as long as a chunk prov
 
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from kb.application.ports import (
+    ChunkContextualizer,
+    ChunkText,
     Connector,
     DocumentStore,
     Embedder,
@@ -18,7 +20,7 @@ from kb.application.ports import (
     StoredChunk,
 )
 from kb.application.sources import Source
-from kb.domain.text import TextChunk, chunk_markdown, content_hash
+from kb.domain.text import TextChunk, chunk_markdown, content_hash, embedding_text
 
 log = logging.getLogger(__name__)
 
@@ -59,6 +61,7 @@ class SyncReport:
     unchanged: int = 0
     deleted: int = 0
     chunks_embedded: int = 0
+    chunks_contextualized: int = 0
     extractions_queued: int = 0
     failed: int = 0
     pruned_relations: int = 0
@@ -74,6 +77,7 @@ class IngestionService:
         parser: Parser,
         connectors: Mapping[str, Connector],
         queue: JobQueue,
+        contextualizer: ChunkContextualizer | None = None,
     ) -> None:
         self._documents = documents
         self._knowledge = knowledge
@@ -82,6 +86,7 @@ class IngestionService:
         self._parser = parser
         self._connectors = connectors
         self._queue = queue
+        self._contextualizer = contextualizer
 
     def sync_source(self, source: Source) -> SyncReport:
         report = SyncReport(source.id)
@@ -112,22 +117,32 @@ class IngestionService:
         parsed = self._parser.parse(raw)
         if source.acl and not parsed.acl:
             parsed = type(parsed)(parsed.uri, parsed.title, parsed.text, source.acl, parsed.metadata)
-        digest = content_hash(f"{parsed.title}\n{parsed.text}\n{','.join(sorted(parsed.acl))}")
+        contextualizer = self._contextualizer if source.contextualize else None
+        # The contextualizer version is part of the digest: a new one reprocesses the document.
+        version = contextualizer.version if contextualizer else ""
+        digest = content_hash(f"{parsed.title}\n{parsed.text}\n{','.join(sorted(parsed.acl))}\n{version}")
         if self._documents.document_hash(source.id, parsed.uri) == digest:
             report.unchanged += 1
             return
 
         document_id = self._documents.save_document(source.id, parsed)
         chunks = chunk_markdown(parsed.text, source.chunking.max_chars, source.chunking.overlap_chars)
-        plan = plan_chunk_changes(self._documents.chunks_of(document_id), chunks)
+        stored = self._documents.chunks_of(document_id)
+        plan = plan_chunk_changes(stored, chunks)
         new_ids = self._documents.apply_chunk_changes(document_id, plan.keep, plan.insert, plan.delete, digest)
         report.changed += 1
-
-        texts = [f"{chunk.heading}\n{chunk.content}".strip() for chunk in plan.insert]
-        for start in range(0, len(texts), EMBED_BATCH):
-            vectors = self._embedder.embed(texts[start : start + EMBED_BATCH])
-            ids = new_ids[start : start + EMBED_BATCH]
-            self._documents.store_chunk_embeddings(self._embedder.space, dict(zip(ids, vectors, strict=True)))
+        # Kept chunks need new vectors only when their context is redone (new contextualizer version).
+        stale = [s.id for s in stored if s.id in plan.keep and s.context_version != version] if version else []
+        texts = self._documents.chunk_texts([*new_ids, *stale])
+        if contextualizer is not None and texts:
+            contexts = contextualizer.contexts(
+                parsed.title, parsed.text, [embedding_text(t.heading, t.content) for t in texts]
+            )
+            by_id = {t.id: context for t, context in zip(texts, contexts, strict=True)}
+            self._documents.set_chunk_contexts(by_id, version)
+            texts = [replace(t, context=by_id[t.id]) for t in texts]
+            report.chunks_contextualized += len(texts)
+        self._embed(texts)
         report.chunks_embedded += len(texts)
 
         for chunk_id in new_ids:
@@ -135,6 +150,14 @@ class IngestionService:
                 EXTRACT_CHUNK, {"chunk_id": chunk_id, "profile": source.extraction_profile}, dedupe_key=str(chunk_id)
             )
         report.extractions_queued += len(new_ids)
+
+    def _embed(self, texts: list[ChunkText]) -> None:
+        for start in range(0, len(texts), EMBED_BATCH):
+            batch = texts[start : start + EMBED_BATCH]
+            vectors = self._embedder.embed([embedding_text(t.heading, t.content, t.context) for t in batch])
+            self._documents.store_chunk_embeddings(
+                self._embedder.space, {t.id: v for t, v in zip(batch, vectors, strict=True)}
+            )
 
     def backfill_embeddings(self, limit: int = 1000) -> int:
         """Embed chunks that have no vector in the current space: a new model (blue/green reindex) or a
@@ -144,9 +167,6 @@ class IngestionService:
             batch = self._documents.chunks_without_embedding(self._embedder.space, min(EMBED_BATCH, limit - done))
             if not batch:
                 break
-            vectors = self._embedder.embed([f"{c.heading}\n{c.content}".strip() for c in batch])
-            self._documents.store_chunk_embeddings(
-                self._embedder.space, {c.id: v for c, v in zip(batch, vectors, strict=True)}
-            )
+            self._embed(batch)
             done += len(batch)
         return done

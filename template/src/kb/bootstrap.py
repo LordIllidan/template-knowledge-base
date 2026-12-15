@@ -9,7 +9,14 @@ from kb.application.answering import AnsweringService
 from kb.application.evaluation import EvaluationService
 from kb.application.extraction import ExtractionService
 from kb.application.ingestion import IngestionService
-from kb.application.ports import AnswerJudge, Embedder, EmbeddingSpace, LanguageModel, Reranker
+from kb.application.ports import (
+    AnswerJudge,
+    ChunkContextualizer,
+    Embedder,
+    EmbeddingSpace,
+    LanguageModel,
+    Reranker,
+)
 from kb.application.search import SearchService
 from kb.application.sources import SourcesConfig, parse_sources
 from kb.application.usage import UsageMeter
@@ -20,7 +27,14 @@ from kb.infrastructure.connectors import FilesystemConnector, GitConnector, Http
 from kb.infrastructure.db import Database
 from kb.infrastructure.embedders import HashEmbedder, OpenAICompatibleEmbedder
 from kb.infrastructure.graph import AgeGraphIndex
-from kb.infrastructure.llm import ClaudeJudge, ClaudeLanguageModel, NoLanguageModel, RecordedLanguageModel
+from kb.infrastructure.llm import (
+    ClaudeContextualizer,
+    ClaudeJudge,
+    ClaudeLanguageModel,
+    NoLanguageModel,
+    RecordedLanguageModel,
+    TitleContextualizer,
+)
 from kb.infrastructure.ontology_rdf import load_ontology
 from kb.infrastructure.parsers import DefaultParser
 from kb.infrastructure.postgres import PostgresStore
@@ -54,6 +68,12 @@ def make_language_model(settings: Settings, usage: UsageMeter | None = None) -> 
     if settings.llm_provider == "recorded":
         return RecordedLanguageModel(settings.llm_recordings_dir), "recorded"
     return NoLanguageModel(), "none"
+
+
+def make_contextualizer(settings: Settings, usage: UsageMeter | None = None) -> ChunkContextualizer:
+    if settings.llm_provider == "claude":
+        return ClaudeContextualizer(settings.llm_context_model, usage=usage)
+    return TitleContextualizer()
 
 
 def make_reranker(settings: Settings, usage: UsageMeter | None = None) -> Reranker | None:
@@ -125,6 +145,7 @@ def build(
             "git": GitConnector(settings.git_username, settings.git_token.get_secret_value()),
         },
         queue,
+        make_contextualizer(settings, usage),
     )
     extraction = ExtractionService(store, store, graph, model, embedder, ontology, sources, model_name)
     search = SearchService(

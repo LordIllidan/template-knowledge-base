@@ -35,6 +35,15 @@ file extension (`media_type_of`) or the HTTP `Content-Type`:
 
 Files above 20 MB are skipped.
 
+## Contextual chunks
+
+A chunk alone often lacks what it is about ("the warranty lasts 5 years" — of which product?). With
+`contextualize: true` on a source, every new chunk gets one or two sentences situating it in its document,
+written by `LLM_CONTEXT_MODEL` (Claude, `LLM_PROVIDER=claude`) with the document as a cached prompt prefix, or
+offline the document title. The context is embedded and full-text indexed (weight C) with the chunk, never
+shown or cited. Its `context_version` (model + prompt version) is part of the document hash: a new version
+re-contextualizes and re-embeds each chunk once, without re-extracting facts.
+
 ## Embeddings
 
 | Provider | Settings | Use |

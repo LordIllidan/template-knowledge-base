@@ -8,6 +8,7 @@
 #   chunking: max_chars, overlap_chars
 #   extraction_profile: subset of the ontology used to extract facts from this source
 #   acl: groups that may see the documents (empty = everyone with kb.read)
+#   contextualize: situate every chunk in its document before embedding (contextual retrieval)
 
 extraction_profiles:
   default:
@@ -25,6 +26,7 @@ sources:
       max_chars: 1200
       overlap_chars: 150
     extraction_profile: default
+    contextualize: true
     acl: []
 
   - id: internal

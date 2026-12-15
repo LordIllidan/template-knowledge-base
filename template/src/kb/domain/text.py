@@ -199,3 +199,8 @@ def _split_long(paragraph: str, max_chars: int, overlap_chars: int) -> list[str]
         return [paragraph]
     step = max_chars - overlap_chars
     return [paragraph[start : start + max_chars] for start in range(0, len(paragraph) - overlap_chars, step)]
+
+
+def embedding_text(heading: str, content: str, context: str = "") -> str:
+    """What a chunk is embedded as: its context (contextual chunks), heading path and content."""
+    return "\n".join(part for part in (context.strip(), heading.strip(), content.strip()) if part)

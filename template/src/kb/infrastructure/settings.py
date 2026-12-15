@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     llm_provider: Literal["claude", "recorded", "none"] = "none"
     llm_extraction_model: str = "claude-haiku-5-5"
     llm_answer_model: str = "claude-opus-5-5"
+    # Writes chunk contexts for sources with `contextualize: true` (LLM_PROVIDER=claude; else the title).
+    llm_context_model: str = "claude-haiku-5-5"
     # Grades answers in `kb eval --answers` (LLM_PROVIDER=claude).
     llm_judge_model: str = "claude-opus-5-5"
     llm_recordings_dir: Path = Path("eval/recordings")
