@@ -3,18 +3,20 @@ import pytest
 from kb.application.search import SearchService
 from kb.domain.model import ParsedDocument, Principal
 from kb.domain.text import TextChunk
-from tests.unit.fakes import NS, FakeEmbedder, FakeGraph, InMemoryKnowledgeBase, sample_ontology
+from tests.unit.fakes import NS, FakeEmbedder, FakeGraph, FakeReranker, InMemoryKnowledgeBase, sample_ontology
 
 EVERYONE = Principal("u")
 MANAGER = Principal("m", frozenset({"management"}))
 
 
 class Setup:
-    def __init__(self) -> None:
+    def __init__(self, reranker: FakeReranker | None = None) -> None:
         self.store = InMemoryKnowledgeBase()
         self.graph = FakeGraph()
         self.embedder = FakeEmbedder()
-        self.service = SearchService(self.store, self.store, self.graph, self.embedder, sample_ontology())
+        self.service = SearchService(
+            self.store, self.store, self.graph, self.embedder, sample_ontology(), reranker, rerank_candidates=10
+        )
 
     def document(self, uri: str, text: str, acl: tuple[str, ...] = ()) -> int:
         document_id = self.store.save_document("s", ParsedDocument(uri, uri, text, acl))
@@ -124,3 +126,31 @@ def test_paths_connect_two_entities_shortest_first() -> None:
     assert [len(p.relations) for p in paths] == [2]
     with pytest.raises(ValueError, match="max_hops"):
         setup.service.paths(EVERYONE, anna, aura, max_hops=9)
+
+
+def test_reranker_reorders_the_fused_candidates() -> None:
+    reranker = FakeReranker(favourite=("sprężarkę",))
+    setup = Setup(reranker)
+    setup.document("gwarancja.md", "Gwarancja na pompy ciepła trwa pięć lat.")
+    setup.document("sprezarka.md", "Gwarancja na sprężarkę trwa siedem lat.")
+
+    fused = setup.service.hybrid("gwarancja pompy", EVERYONE, k=2, rerank=False)
+    reranked = setup.service.hybrid("gwarancja pompy", EVERYONE, k=1)
+
+    assert fused[0].document_uri == "gwarancja.md"
+    assert [h.document_uri for h in reranked] == ["sprezarka.md"]
+    assert reranked[0].score == 1.0
+    assert reranked[0].channels[-1] == "rerank"
+    assert setup.service.reranks
+
+
+def test_reranker_sees_only_chunks_the_caller_may_read() -> None:
+    reranker = FakeReranker(favourite=("plan",))
+    setup = Setup(reranker)
+    setup.document("plan.md", "Plan rozwoju na 2027 rok.", acl=("management",))
+    setup.document("publiczny.md", "Publiczny plan wydarzeń.")
+
+    hits = setup.service.hybrid("plan", EVERYONE)
+
+    assert [h.document_uri for h in hits] == ["publiczny.md"]
+    assert all("2027" not in passage for passage in reranker.seen)

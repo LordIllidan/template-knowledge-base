@@ -2,20 +2,35 @@ from kb.application.ingestion import EXTRACT_CHUNK, IngestionService, plan_chunk
 from kb.application.ports import RawDocument, StoredChunk
 from kb.application.sources import Chunking, Source
 from kb.domain.text import chunk_markdown
-from tests.unit.fakes import FakeConnector, FakeEmbedder, FakeGraph, FakeParser, FakeQueue, InMemoryKnowledgeBase
+from tests.unit.fakes import (
+    FakeConnector,
+    FakeContextualizer,
+    FakeEmbedder,
+    FakeGraph,
+    FakeParser,
+    FakeQueue,
+    InMemoryKnowledgeBase,
+)
 
 SOURCE = Source(id="docs", connector="filesystem", chunking=Chunking(max_chars=200, overlap_chars=0))
 
 
 class Setup:
-    def __init__(self) -> None:
+    def __init__(self, contextualizer: FakeContextualizer | None = None) -> None:
         self.store = InMemoryKnowledgeBase()
         self.graph = FakeGraph()
         self.embedder = FakeEmbedder()
         self.connector = FakeConnector()
         self.queue = FakeQueue()
         self.service = IngestionService(
-            self.store, self.store, self.graph, self.embedder, FakeParser(), {"filesystem": self.connector}, self.queue
+            self.store,
+            self.store,
+            self.graph,
+            self.embedder,
+            FakeParser(),
+            {"filesystem": self.connector},
+            self.queue,
+            contextualizer,
         )
 
     def publish(self, uri: str, text: str, acl: tuple[str, ...] = ()) -> None:
@@ -130,3 +145,46 @@ def test_empty_listing_deletes_nothing() -> None:
 
     assert report.deleted == 0
     assert len(setup.store.chunks) == 1
+
+
+CONTEXTUAL = SOURCE.model_copy(update={"contextualize": True})
+
+
+def test_contextualized_chunks_store_and_embed_their_context() -> None:
+    contextualizer = FakeContextualizer()
+    setup = Setup(contextualizer)
+    setup.publish("a.md", "# Gwarancja\n\nPięć lat.")
+
+    report = setup.service.sync_source(CONTEXTUAL)
+
+    chunk = next(iter(setup.store.chunks.values()))
+    assert (chunk.context, chunk.context_version) == ("kontekst Gwarancja fake-v1", "fake-v1")
+    assert setup.embedder.calls[-1] == [f"kontekst Gwarancja fake-v1\n{chunk.heading}\nPięć lat."]
+    assert report.chunks_contextualized == 1
+    assert setup.service.sync_source(CONTEXTUAL).unchanged == 1
+    assert len(contextualizer.calls) == 1
+
+
+def test_a_new_contextualizer_version_redoes_kept_chunks_only_once() -> None:
+    contextualizer = FakeContextualizer()
+    setup = Setup(contextualizer)
+    setup.publish("a.md", "# A\n\nPierwszy.\n\n## B\n\nDrugi.")
+    setup.service.sync_source(CONTEXTUAL)
+
+    contextualizer.version = "fake-v2"
+    report = setup.service.sync_source(CONTEXTUAL)
+
+    assert (report.changed, report.chunks_contextualized, report.extractions_queued) == (1, 2, 0)
+    assert {c.context_version for c in setup.store.chunks.values()} == {"fake-v2"}
+    assert setup.service.sync_source(CONTEXTUAL).unchanged == 1
+
+
+def test_sources_without_contextualize_skip_the_contextualizer() -> None:
+    contextualizer = FakeContextualizer()
+    setup = Setup(contextualizer)
+    setup.publish("a.md", "# A\n\nTreść.")
+
+    setup.service.sync_source(SOURCE)
+
+    assert contextualizer.calls == []
+    assert next(iter(setup.store.chunks.values())).context == ""

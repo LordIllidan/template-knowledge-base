@@ -15,6 +15,7 @@
 | Architecture of code and tests | pytest + AST (`tests/architecture/`) | `just arch` |
 | SQL, Cypher, ACL, HTTP, MCP, CLI | integration tests: PostgreSQL 18 + pgvector + AGE (Testcontainers) | `just test-integration` |
 | Retrieval and extraction quality | `kb eval` against `eval/retrieval.yaml` thresholds (inside the integration tests) | `just check`, `just eval` |
+| Quality with the real models | `kb eval --answers --thresholds eval/live.yaml`: recall@k, MRR, extraction, judged answer correctness and groundedness, grounded rate, total tokens | `eval-live.yml` (weekly + on demand, environment `eval`), `just eval-live` |
 | Stored graph vs SHACL shapes | `kb ontology validate` (and an integration test on the sample corpus) | `just validate` |
 | Coverage | pytest-cov, `fail_under` in `pyproject.toml` | `just test` |
 | API contract drift / breaking changes | `kb openapi` + git diff / oasdiff | `just contract-check`, CI `api-breaking-changes` |

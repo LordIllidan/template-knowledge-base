@@ -47,6 +47,9 @@ class Source(_Strict):
     extraction_profile: str = "default"
     acl: tuple[str, ...] = ()
     enabled: bool = True
+    # Contextual chunks: a language model situates every chunk in its document before embedding (costs one
+    # cached call per new chunk; offline a title-based context is used).
+    contextualize: bool = False
 
     @model_validator(mode="after")
     def _options_fit_connector(self) -> Self:

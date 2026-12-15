@@ -11,20 +11,25 @@ import httpx
 import pytest
 
 from kb.application.ports import EmbeddingSpace
+from kb.application.usage import ModelUsage, UsageMeter
 from kb.bootstrap import Container
 from kb.cli import main
 from kb.domain.model import SearchHit
 from kb.infrastructure.connectors import FilesystemConnector, HttpConnector
 from kb.infrastructure.embedders import OpenAICompatibleEmbedder
 from kb.infrastructure.llm import (
+    ClaudeContextualizer,
+    ClaudeJudge,
     ClaudeLanguageModel,
     NoLanguageModel,
     RecordedLanguageModel,
+    TitleContextualizer,
     extraction_schema,
     ontology_brief,
     parse_extraction,
 )
 from kb.infrastructure.ontology_rdf import load_ontology
+from kb.infrastructure.rerankers import ClaudeReranker, HttpReranker
 from kb.mcp_server.server import create_server
 from tests.integration.conftest import ROOT
 
@@ -38,17 +43,19 @@ HIT = SearchHit(7, "g.md", "Gwarancja", "", "Gwarancja trwa 5 lat. Serwis 48 h."
 class StubMessages:
     """Records the request and returns a canned Messages API response."""
 
-    def __init__(self, text: str, stop_reason: str = "end_turn") -> None:
+    def __init__(self, text: str, stop_reason: str = "end_turn", usage: SimpleNamespace | None = None) -> None:
         self.requests: list[dict[str, Any]] = []
-        self._response = SimpleNamespace(stop_reason=stop_reason, content=[SimpleNamespace(type="text", text=text)])
+        self._response = SimpleNamespace(
+            stop_reason=stop_reason, content=[SimpleNamespace(type="text", text=text)], usage=usage
+        )
 
     def create(self, **request: Any) -> SimpleNamespace:
         self.requests.append(request)
         return self._response
 
 
-def stub_client(text: str, stop_reason: str = "end_turn") -> Any:
-    messages = StubMessages(text, stop_reason)
+def stub_client(text: str, stop_reason: str = "end_turn", usage: SimpleNamespace | None = None) -> Any:
+    messages = StubMessages(text, stop_reason, usage)
     return SimpleNamespace(messages=messages, beta=SimpleNamespace(messages=messages))
 
 
@@ -98,6 +105,35 @@ def test_claude_answer_cites_and_falls_back_on_refusal_server_side() -> None:
     assert (request["model"], request["fallbacks"]) == ("claude-opus-5-5", "default")
     assert '<source id="7"' in request["messages"][0]["content"]
     assert (draft.text, draft.cited_chunk_ids) == ("Pięć lat.", (7,))
+
+
+def test_claude_usage_counts_cache_tokens_as_input() -> None:
+    usage = UsageMeter()
+    tokens = SimpleNamespace(
+        input_tokens=100, cache_creation_input_tokens=50, cache_read_input_tokens=None, output_tokens=20
+    )
+    model = ClaudeLanguageModel("claude-haiku-5-5", "claude-opus-5-5", stub_client(json.dumps({}), usage=tokens), usage)
+
+    model.extract("Anna pracuje.", ONTOLOGY)
+
+    assert usage.snapshot() == {"claude-haiku-5-5": ModelUsage(1, 150, 20)}
+
+
+def test_claude_judge_grades_against_reference_and_sources() -> None:
+    usage = UsageMeter()
+    tokens = SimpleNamespace(input_tokens=10, output_tokens=5)
+    client = stub_client(json.dumps({"correctness": 1.4, "groundedness": -0.2, "reason": "ok"}), usage=tokens)
+    judge = ClaudeJudge("claude-opus-5-5", client, usage)
+
+    judgement = judge.judge("Ile trwa gwarancja?", "5 lat", "Pięć lat [7].", [HIT])
+
+    request = client.messages.requests[0]
+    assert request["model"] == "claude-opus-5-5"
+    assert request["output_config"]["format"]["schema"]["required"] == ["correctness", "groundedness", "reason"]
+    assert "<reference_answer>5 lat</reference_answer>" in request["messages"][0]["content"]
+    assert '<source id="7"' in request["messages"][0]["content"]
+    assert (judgement.correctness, judgement.groundedness, judgement.reason) == (1.0, 0.0, "ok")
+    assert usage.snapshot()["claude-opus-5-5"] == ModelUsage(1, 10, 5)
 
 
 @pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])
@@ -192,3 +228,90 @@ def test_cli_checks_ontology_runs_eval_and_rebuilds_the_graph(
     assert main(["graph-rebuild"]) == 0
     assert main(["worker", "--once"]) == 0
     assert "recall@" in capsys.readouterr().out
+    assert main(["entities", "find"]) == 0
+    assert main(["entities", "list", "--status", "rejected"]) == 0
+    assert "new candidates:" in capsys.readouterr().out
+    assert main(["entities", "merge", "999999"]) == 1
+    assert main(["entities", "reject", "999999"]) == 1
+    assert "no open merge candidate" in capsys.readouterr().err
+
+
+def test_http_reranker_speaks_the_cohere_and_tei_shapes() -> None:
+    requests: list[dict[str, Any]] = []
+
+    def cohere(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"results": [{"index": 1, "relevance_score": 0.9}, {"index": 0, "relevance_score": 0.1}]}
+        )
+
+    def tei(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json=[{"index": 0, "score": 0.7}, {"index": 5, "score": 1.0}])
+
+    usage = UsageMeter()
+    hosted = HttpReranker(
+        "https://r",
+        "key",
+        "rerank-2",
+        client=httpx.Client(base_url="https://r", transport=httpx.MockTransport(cohere)),
+        usage=usage,
+    )
+    local = HttpReranker(
+        "https://r", "", "bge", "tei", client=httpx.Client(base_url="https://r", transport=httpx.MockTransport(tei))
+    )
+
+    assert hosted.scores("q", ["a", "b"]) == [0.1, 0.9]
+    assert local.scores("q", ["a", "b"]) == [0.7, 0.0]
+    assert hosted.scores("q", []) == []
+    assert requests[0] == {"model": "rerank-2", "query": "q", "documents": ["a", "b"]}
+    assert requests[1] == {"query": "q", "texts": ["a", "b"]}
+    assert usage.snapshot() == {"rerank-2": ModelUsage(1, 0, 0)}
+
+
+def test_http_reranker_retries_then_fails() -> None:
+    sleeps: list[float] = []
+    statuses = iter([503, 200])
+
+    def flaky(_: httpx.Request) -> httpx.Response:
+        status = next(statuses)
+        return httpx.Response(status, json={"data": [{"index": 0, "relevance_score": 0.5}]} if status == 200 else None)
+
+    client = httpx.Client(base_url="https://r", transport=httpx.MockTransport(flaky))
+    broken = httpx.Client(base_url="https://r", transport=httpx.MockTransport(lambda _: httpx.Response(401)))
+
+    assert HttpReranker("https://r", "k", "m", client=client, sleep=sleeps.append).scores("q", ["a"]) == [0.5]
+    assert sleeps == [1.0]
+    with pytest.raises(httpx.HTTPStatusError):
+        HttpReranker("https://r", "k", "m", client=broken).scores("q", ["a"])
+
+
+def test_claude_reranker_scores_numbered_passages() -> None:
+    client = stub_client(
+        json.dumps({"scores": [{"id": 1, "score": 0.8}, {"id": 0, "score": 1.7}, {"id": 9, "score": 1}]})
+    )
+    reranker = ClaudeReranker("claude-haiku-5-5", client)
+
+    scores = reranker.scores("gwarancja", ["pierwszy", "drugi"])
+
+    request = client.messages.requests[0]
+    assert request["model"] == "claude-haiku-5-5"
+    assert '<passage id="1">\ndrugi\n</passage>' in request["messages"][0]["content"]
+    assert scores == [1.0, 0.8]
+    assert reranker.scores("q", []) == []
+
+
+def test_claude_contextualizer_caches_the_document_prefix() -> None:
+    client = stub_client("Fragment polityki gwarancyjnej Nordwind o czasie reakcji serwisu.")
+    contextualizer = ClaudeContextualizer("claude-haiku-5-5", client)
+
+    contexts = contextualizer.contexts("Gwarancja", "# Gwarancja\n\nCała treść.", ["Serwis w 48 h.", "Pięć lat."])
+
+    first, second = client.messages.requests
+    assert first["messages"][0]["content"][0] == second["messages"][0]["content"][0]
+    assert first["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert "Serwis w 48 h." in first["messages"][0]["content"][1]["text"]
+    assert contexts == ["Fragment polityki gwarancyjnej Nordwind o czasie reakcji serwisu."] * 2
+    assert contextualizer.version == "claude:claude-haiku-5-5:v1"
+    assert ClaudeContextualizer("m", stub_client("x", "refusal")).contexts("t", "d", ["c"]) == [""]
+    assert TitleContextualizer().contexts("Gwarancja", "d", ["a"]) == ["Dokument: Gwarancja"]

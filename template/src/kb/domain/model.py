@@ -106,3 +106,35 @@ class Answer:
     text: str
     citations: tuple[SearchHit, ...]
     grounded: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Judgement:
+    """A judge's scores of one answer, each 0..1: agreement with the expected answer, and how much of the
+    answer the cited sources support."""
+
+    correctness: float
+    groundedness: float
+    reason: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class MergeCandidate:
+    """`entity` may be the same thing as `target` (the older entity): merging moves its relations, evidence
+    and name (as an alias) to `target`."""
+
+    id: int
+    entity: EntityView
+    target: EntityView
+    score: float
+    reason: str
+    status: str = "open"
+
+
+@dataclass(frozen=True, slots=True)
+class MergeOutcome:
+    """Relations re-pointed to the target, and relations dropped because the target already had them (their
+    evidence moved to the existing relation) or they would connect the target to itself."""
+
+    moved_relation_ids: tuple[int, ...]
+    removed_relation_ids: tuple[int, ...]

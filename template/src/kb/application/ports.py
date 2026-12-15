@@ -9,6 +9,9 @@ from typing import Any, Protocol
 from kb.domain.model import (
     EntityView,
     Extraction,
+    Judgement,
+    MergeCandidate,
+    MergeOutcome,
     ParsedDocument,
     Principal,
     Rejection,
@@ -41,6 +44,7 @@ class StoredChunk:
     id: int
     ordinal: int
     content_hash: str
+    context_version: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +53,7 @@ class ChunkText:
     document_uri: str
     heading: str
     content: str
+    context: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +101,56 @@ class LanguageModel(Protocol):
         ...
 
 
+class ChunkContextualizer(Protocol):
+    @property
+    def version(self) -> str:
+        """Identifies prompt + model: chunks contextualized by another version are redone."""
+        ...
+
+    def contexts(self, title: str, document: str, chunks: Sequence[str]) -> list[str]:
+        """For each chunk, a short text situating it in the document (aligned with `chunks`)."""
+        ...
+
+
+class Reranker(Protocol):
+    def scores(self, query: str, passages: Sequence[str]) -> list[float]:
+        """Relevance of each passage to the query (higher = better), aligned with `passages`."""
+        ...
+
+
+class EntityResolutionStore(Protocol):
+    def similar_entity_names(self, min_similarity: float, limit: int) -> list[tuple[int, int, float]]:
+        """(entity_id, target_id, similarity) of same-class entities with similar names, target_id < entity_id,
+        excluding pairs already proposed and entities tied to different concepts."""
+        ...
+
+    def similar_entity_vectors(
+        self, space: EmbeddingSpace, min_similarity: float, limit: int
+    ) -> list[tuple[int, int, float]]:
+        """Like `similar_entity_names`, by the cosine similarity of the entity embeddings."""
+        ...
+
+    def add_merge_candidates(self, candidates: Sequence[tuple[int, int, float, str]]) -> int:
+        """Store (entity_id, target_id, score, reason) proposals; existing pairs are kept. Returns the new ones."""
+        ...
+
+    def merge_candidates(self, status: str, limit: int, offset: int = 0) -> list[MergeCandidate]: ...
+
+    def merge_candidate(self, candidate_id: int) -> MergeCandidate | None: ...
+
+    def reject_merge_candidate(self, candidate_id: int, decided_by: str) -> bool: ...
+
+    def merge_entities(self, entity_id: int, target_id: int, decided_by: str) -> MergeOutcome:
+        """Move relations, evidence, aliases and the concept of `entity_id` to `target_id`, delete it, log it."""
+        ...
+
+
+class AnswerJudge(Protocol):
+    def judge(self, question: str, expected: str, answer: str, sources: Sequence[SearchHit]) -> Judgement:
+        """Scores of `answer` against the `expected` answer and the `sources` it cites."""
+        ...
+
+
 class DocumentStore(Protocol):
     def ensure_source(self, source_id: str, connector: str) -> None: ...
 
@@ -126,6 +181,8 @@ class DocumentStore(Protocol):
     def chunk_texts(self, chunk_ids: Sequence[int]) -> list[ChunkText]: ...
 
     def store_chunk_embeddings(self, space: EmbeddingSpace, vectors: Mapping[int, Sequence[float]]) -> None: ...
+
+    def set_chunk_contexts(self, contexts: Mapping[int, str], version: str) -> None: ...
 
     def chunks_without_embedding(self, space: EmbeddingSpace, limit: int) -> list[ChunkText]: ...
 

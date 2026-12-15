@@ -14,6 +14,7 @@ import pytest
 from dulwich import porcelain
 
 from kb.application.ports import EmbeddingSpace, RawDocument
+from kb.application.usage import ModelUsage, UsageMeter
 from kb.infrastructure.connectors import GitConnector, media_type_of
 from kb.infrastructure.embedders import OpenAICompatibleEmbedder
 from kb.infrastructure.parsers import DOCX, MAX_SHEET_ROWS, PPTX, XLSX, DefaultParser, markdown_table
@@ -141,6 +142,7 @@ def embedder(
     batch_size: int = 128,
     send_dimensions: bool = False,
     max_attempts: int = 5,
+    usage: UsageMeter | None = None,
 ) -> tuple[OpenAICompatibleEmbedder, list[float]]:
     sleeps: list[float] = []
     client = httpx.Client(base_url="https://embed", transport=httpx.MockTransport(handler))
@@ -153,6 +155,7 @@ def embedder(
         send_dimensions=send_dimensions,
         max_attempts=max_attempts,
         sleep=sleeps.append,
+        usage=usage,
     )
     return model, sleeps
 
@@ -164,7 +167,7 @@ def test_embedder_sends_batches_and_requested_dimensions() -> None:
         payload = json.loads(request.content)
         bodies.append(payload)
         data = [{"index": i, "embedding": [i, 1]} for i in range(len(payload["input"]))]
-        return httpx.Response(200, json=data and {"data": data})
+        return httpx.Response(200, json={"data": data} if data else {"data": []})
 
     model, _ = embedder(handler, batch_size=2, send_dimensions=True)
 
@@ -185,11 +188,13 @@ def test_embedder_retries_rate_limits_and_server_errors() -> None:
             return httpx.Response(429, headers={"retry-after": "7"})
         if status == 503:
             return httpx.Response(503)
-        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1, 0]}]})
+        return httpx.Response(200, json={"data": [{"index": 0, "embedding": [1, 0]}], "usage": {"prompt_tokens": 3}})
 
-    model, sleeps = embedder(handler)
+    usage = UsageMeter()
+    model, sleeps = embedder(handler, usage=usage)
 
     assert model.embed(["a"]) == [[1.0, 0.0]]
+    assert usage.snapshot() == {"m": ModelUsage(1, 3, 0)}
     assert sleeps == [7.0, 2.0]
 
 

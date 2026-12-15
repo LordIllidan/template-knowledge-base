@@ -43,7 +43,28 @@ class Settings(BaseSettings):
     llm_provider: Literal["claude", "recorded", "none"] = "none"
     llm_extraction_model: str = "claude-haiku-5-5"
     llm_answer_model: str = "claude-opus-5-5"
+    # Writes chunk contexts for sources with `contextualize: true` (LLM_PROVIDER=claude; else the title).
+    llm_context_model: str = "claude-haiku-5-5"
+    # Grades answers in `kb eval --answers` (LLM_PROVIDER=claude).
+    llm_judge_model: str = "claude-opus-5-5"
     llm_recordings_dir: Path = Path("eval/recordings")
+
+    # Reranking of the top hybrid-search candidates: "none", "claude" (listwise, RERANK_MODEL is a Claude
+    # model) or "http" (rerank API: RERANK_STYLE cohere for Cohere / Voyage AI / Jina, tei for Text Embeddings
+    # Inference). Compare with `kb eval`: it reports recall/MRR with and without the reranker.
+    rerank_provider: Literal["none", "claude", "http"] = "none"
+    rerank_model: str = "claude-haiku-5-5"
+    rerank_style: Literal["cohere", "tei"] = "cohere"
+    rerank_base_url: str = ""
+    rerank_api_key: SecretStr = SecretStr("")
+    rerank_candidates: int = Field(default=30, ge=1, le=200)
+
+    # Entity resolution: the worker proposes merge candidates every ENTITY_RESOLUTION_MINUTES (empty = never);
+    # pairs at or above ENTITY_AUTO_MERGE_ABOVE are merged without a curator (empty = never, the default).
+    entity_resolution_minutes: int | None = Field(default=60, ge=1)
+    entity_name_similarity: float = Field(default=0.6, gt=0, le=1)
+    entity_vector_similarity: float = Field(default=0.92, gt=0, le=1)
+    entity_auto_merge_above: float | None = Field(default=None, gt=0, le=1)
 
     # Authentication: JWT bearer tokens from an OIDC issuer (JWKS). Groups claim drives document ACLs.
     auth_issuer: str = ""
