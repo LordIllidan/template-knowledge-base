@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 
 import pytest
 from fastapi import HTTPException
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from kb.api.app import create_app
 from kb.api.auth import ADMIN, CURATE, READ, Authenticator
+from kb.application.guard import ApiGuard, Limits
 from kb.bootstrap import Container
 from kb.cli import main
 from kb.domain.model import ExtractedEntity, ExtractedRelation, Extraction, Principal, Rejection
@@ -22,6 +24,7 @@ TOKENS = {
     "admin": Principal("admin", frozenset(), frozenset({READ, ADMIN})),
     "nobody": Principal("nobody"),
     "curator": Principal("curator", frozenset(), frozenset({READ, CURATE})),
+    "limited": Principal("limited-reader", frozenset(), frozenset({READ})),
 }
 
 
@@ -140,3 +143,24 @@ def test_curator_reviews_rejected_facts_and_merge_candidates(client: TestClient,
     assert client.get("/api/curation/merge-candidates", headers=auth("curator")).status_code == 200
     assert client.post("/api/curation/merge-candidates/999999/merge", headers=auth("curator")).status_code == 404
     assert client.post("/api/curation/merge-candidates/999999/reject", headers=auth("curator")).status_code == 404
+
+
+def test_callers_are_rate_limited_per_group_and_audited(kb: Container) -> None:
+    guard = ApiGuard(kb.store, kb.store, Limits(read_per_minute=2, answer_per_minute=1), store_queries=True)
+    with TestClient(create_app(replace(kb, guard=guard), TokenTable())) as limited_client:
+        statuses = [
+            limited_client.post("/api/search", json={"query": "gwarancja"}, headers=auth("limited")).status_code
+            for _ in range(3)
+        ]
+        answer = limited_client.post("/api/answer", json={"question": "Ile trwa gwarancja?"}, headers=auth("limited"))
+        again = limited_client.post("/api/answer", json={"question": "Ile trwa gwarancja?"}, headers=auth("limited"))
+
+    assert statuses == [200, 200, 429]
+    assert answer.status_code == 200
+    assert again.status_code == 429
+    assert int(again.headers["Retry-After"]) >= 1
+    assert again.json()["title"] == "Too many requests"
+    events = kb.store.audit_events("limited-reader")
+    assert [e[0] for e in events] == ["answer", "search", "search"]
+    assert events[0][3] == "Ile trwa gwarancja?"
+    assert kb.store.prune(36500) == 0

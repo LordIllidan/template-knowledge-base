@@ -716,6 +716,9 @@ class FakeQueue:
     def fail(self, job_id: int, error: str) -> None:
         self.jobs[job_id - 1].update(status="failed", error=error)
 
+    def stats(self) -> tuple[int, float]:
+        return len([j for j in self.jobs if j["status"] == "queued"]), 0.0
+
     def last_enqueued(self, kind: str, dedupe_key: str) -> datetime | None:
         times = [j["at"] for j in self.jobs if (j["kind"], j["key"]) == (kind, dedupe_key)]
         return max(times) if times else None
@@ -742,3 +745,28 @@ class ComponentDetector:
             merged = {a, b}.union(*joined)
             groups = [g for g in groups if g not in joined] + [merged]
         return [sorted(groups, key=min)] if groups else []
+
+
+class FakeLimiter:
+    """Allows `capacity` requests per (subject, bucket), then asks to wait a fixed time; no clock."""
+
+    def __init__(self) -> None:
+        self.used: dict[tuple[str, str], int] = {}
+
+    def acquire(self, subject: str, bucket: str, capacity: int, per_second: float) -> float:
+        count = self.used.get((subject, bucket), 0)
+        if count >= capacity:
+            return 1 / per_second
+        self.used[(subject, bucket)] = count + 1
+        return 0.0
+
+
+class FakeAudit:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, str, str, str | None, str | None]] = []
+
+    def record(self, subject: str, action: str, target: str, query_hash: str | None, query: str | None) -> None:
+        self.events.append((subject, action, target, query_hash, query))
+
+    def prune(self, older_than_days: int) -> int:
+        return 0

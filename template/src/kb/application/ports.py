@@ -179,6 +179,19 @@ class OntologyStore(Protocol):
         ...
 
 
+class RateLimiter(Protocol):
+    def acquire(self, subject: str, bucket: str, capacity: int, per_second: float) -> float:
+        """Take one token from the (subject, bucket) bucket refilled at `per_second` up to `capacity`: 0.0 when
+        allowed, otherwise the seconds until a token is available."""
+        ...
+
+
+class AuditLog(Protocol):
+    def record(self, subject: str, action: str, target: str, query_hash: str | None, query: str | None) -> None: ...
+
+    def prune(self, older_than_days: int) -> int: ...
+
+
 class CommunityDetector(Protocol):
     def detect(self, edges: Sequence[tuple[int, int]]) -> list[list[set[int]]]:
         """Communities of entity ids per level, finest first (at most a few levels)."""
@@ -355,3 +368,7 @@ class JobQueue(Protocol):
     def fail(self, job_id: int, error: str) -> None: ...
 
     def last_enqueued(self, kind: str, dedupe_key: str) -> datetime | None: ...
+
+    def stats(self) -> tuple[int, float]:
+        """(jobs waiting, age in seconds of the oldest waiting job; 0 when none)."""
+        ...

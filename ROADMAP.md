@@ -76,23 +76,26 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 ## Etap 3: produkcja (P3)
 
 ### 3.1 Obserwowalność
-- [ ] OpenTelemetry: trace'y FastAPI, psycopg, httpx, wywołań LLM (spany z modelem i tokenami).
-- [ ] Metryki: opóźnienie synchronizacji per źródło, długość kolejki i wiek najstarszego zadania,
-      tokeny i koszt LLM, czas wyszukiwania; eksport OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT`).
-- [ ] Logi JSON z trace id; testy jak w dotnet-api (własny trace id, oczekiwany span).
+- [x] OpenTelemetry: trace'y FastAPI, psycopg, httpx, wywołań LLM (spany z modelem i tokenami).
+- [x] Metryki: długość kolejki i wiek najstarszego zadania (opóźnienie zasilania), tokeny per model, czas
+      żądań API (w tym wyszukiwania); eksport OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT`).
+- [x] Logi JSON z trace id; testy na eksporterach w pamięci (spany API, SQL, LLM, metryki, logi).
 
 ### 3.2 Ochrona API
-- [ ] Limity per subject i endpoint (token bucket w PostgreSQL: działa przy wielu instancjach);
+- [x] Limity per subject i endpoint (token bucket w PostgreSQL: działa przy wielu instancjach);
       `/api/answer` osobny, niższy limit; 429 z `Retry-After`.
-- [ ] Audyt: tabela `audit_event` (subject, endpoint, hash zapytania; treść opcjonalnie), retencja.
+- [x] Audyt: tabela `audit_event` (subject, endpoint, hash zapytania; treść opcjonalnie), retencja.
 
 ### 3.3 Wdrożenie
-- [ ] ADR: gdzie działa Apache AGE (Azure Database for PostgreSQL, własny Postgres / Kubernetes z obrazem
-      `docker/postgres`; nie AWS RDS / Cloud SQL) i co wtedy.
-- [ ] Manifesty: kustomize **[domyślnie]** (api, worker, mcp; overlay `dev` z Postgresem), walidacja
-      `kubeconform` w CI.
-- [ ] Backup / restore: tabele są prawdą, graf AGE odtwarzany `kb graph-rebuild`; runbook i test
-      odtworzenia w CI (dump -> nowa baza -> rebuild -> eval).
+- [x] ADR: gdzie działa Apache AGE (Azure Database for PostgreSQL, własny Postgres / Kubernetes z obrazem
+      `docker/postgres`; nie AWS RDS / Cloud SQL) i co wtedy. (`docs/decisions/0002-postgres-hosting.md`)
+- [x] Manifesty: kustomize **[domyślnie]** (api, worker, mcp; overlay `dev` z Postgresem), walidacja
+      `kubeconform` w CI. (`deploy/`, `just deploy-check`, job `manifests` w `security.yml`; MCP działa
+      po stdio, więc nie jest workloadem w klastrze)
+- [x] Backup / restore: tabele są prawdą, graf AGE odtwarzany `kb graph-rebuild`; runbook i test
+      odtworzenia w CI (dump -> nowa baza -> rebuild -> eval). (`docs/references/operations.md`,
+      `tests/integration/test_backup_restore.py`; `kb graph-rebuild` naprawia OID grafu w `ag_catalog`
+      po `pg_restore`)
 
 ### 3.4 Workflowy wygenerowanego repo w prawdziwym repo
 - [ ] Decyzja właściciela: repo-piaskownica (np. `template-knowledge-base-sandbox`) i token do pushu.

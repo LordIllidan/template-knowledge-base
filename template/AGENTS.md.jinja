@@ -13,6 +13,7 @@ decides what may enter the graph. Read `ARCHITECTURE.md` before adding modules o
 | `just db` / `just sync` / `just dev` | PostgreSQL + AGE + pgvector (Docker) and migrations / ingest `sources.yaml` / API on port [[ http_port ]] |
 | `just check-fast` | format + ruff + mypy strict + deptry + ontology lint + OpenAPI + unit + architecture tests (runs when you stop) |
 | `just check` | full gate = CI: + integration tests (Testcontainers) incl. the eval thresholds, coverage, contract drift |
+| `just deploy-check` | kustomize build of `deploy/overlays/*` validated by kubeconform (Docker) |
 | `just ontology` | ontology completeness and `sources.yaml` profiles against it |
 | `just eval` | retrieval/extraction metrics on the local database (after `just sync`) |
 | `just eval-live` | the same cases with OpenAI embeddings and Claude, answers judged, cost counted (`eval/live.yaml`); costs money, ask before running |
@@ -25,8 +26,11 @@ decides what may enter the graph. Read `ARCHITECTURE.md` before adding modules o
 - `docs/references/ingestion.md` — sources, connectors, incremental updates, deletions, re-embedding.
 - `docs/references/entity-resolution.md` — merge candidates, aliases, what a merge changes.
 - `docs/references/curation.md` — review queue (rejected facts, merge candidates), scope `kb.curate`.
+- `docs/references/observability.md` — traces, metrics, JSON logs (OpenTelemetry, OTLP).
 - `docs/references/retrieval-api.md` — search, graph, answers, ACL, API compatibility.
 - `docs/references/quality-gates.md` — every gate; `test-architecture.md` — rules for tests.
+- `docs/references/operations.md` — deploy (`deploy/`, kustomize), secrets, migrations, scaling, backup/restore;
+  **read before changing `deploy/` or `migrations/`**. Database hosting: `docs/decisions/0002-postgres-hosting.md`.
 - `docs/api/openapi.json` — the public contract (`just openapi`); commit it with the change.
 - `docs/exec-plans/` — plans and `tech-debt.md`. `docs/decisions/` — ADRs.
 - Skills: `.claude/skills/extend-ontology`, `.claude/skills/add-source`, `prepare-pr`, `review-pr`, `improve-gates`.

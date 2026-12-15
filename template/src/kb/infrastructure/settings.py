@@ -71,6 +71,20 @@ class Settings(BaseSettings):
     community_minutes: int | None = Field(default=60, ge=1)
     community_min_size: int = Field(default=3, ge=2)
 
+    # API limits per caller (requests per minute; 0 = unlimited): read = search and graph, answer = /api/answer
+    # (model tokens), write = admin and curation. Shared by all instances (PostgreSQL).
+    rate_limit_read_per_minute: int = Field(default=120, ge=0)
+    rate_limit_answer_per_minute: int = Field(default=20, ge=0)
+    rate_limit_write_per_minute: int = Field(default=60, ge=0)
+    # Audit trail of API requests: the query text is kept only when enabled (it may contain personal data);
+    # the worker deletes events older than AUDIT_RETENTION_DAYS.
+    audit_store_queries: bool = False
+    audit_retention_days: int = Field(default=90, ge=1)
+
+    # OpenTelemetry: traces and metrics over OTLP/HTTP to this endpoint (empty = not exported).
+    otel_exporter_otlp_endpoint: str = ""
+    otel_service_name: str = "knowledge-base"
+
     # Authentication: JWT bearer tokens from an OIDC issuer (JWKS). Groups claim drives document ACLs.
     auth_issuer: str = ""
     auth_audience: str = ""
@@ -81,3 +95,12 @@ class Settings(BaseSettings):
     auth_dev_subject: str = ""
 
     worker_poll_seconds: float = Field(default=2.0, gt=0)
+
+
+class LoggingSettings(BaseSettings):
+    """Read by every command, including those that need no database (LOG_LEVEL, LOG_FORMAT text | json)."""
+
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", frozen=True)
+
+    log_level: str = "INFO"
+    log_format: Literal["text", "json"] = "text"

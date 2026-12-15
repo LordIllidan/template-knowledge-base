@@ -28,6 +28,7 @@ from kb.application.usage import UsageMeter
 from kb.domain.model import ExtractedEntity, ExtractedRelation, Extraction, Judgement, SearchHit
 from kb.domain.ontology import Ontology, local_name
 from kb.domain.text import normalize_label, phrase_key
+from kb.infrastructure.telemetry import model_call, record_tokens
 
 EXTRACTION_SYSTEM = """You build a knowledge graph from document fragments.
 Extract the entities and the relations between them that the fragment states explicitly.
@@ -57,16 +58,30 @@ JUDGE_SCHEMA: dict[str, Any] = {
 }
 
 
+def call_model(client: Any, purpose: str, usage: UsageMeter | None, *, beta: bool = False, **request: Any) -> Any:
+    """One Messages API call inside a trace span, its tokens counted in `usage` and on the span."""
+    model = str(request["model"])
+    with model_call(purpose, model):
+        messages = client.beta.messages if beta else client.messages
+        response = messages.create(**request)
+        record_usage(usage, model, response)
+    return response
+
+
 def record_usage(usage: UsageMeter | None, model: str, response: Any) -> None:
     """Input tokens include prompt-cache writes and reads: all of them are billed."""
     tokens = getattr(response, "usage", None)
-    if usage is None or tokens is None:
+    if tokens is None:
         return
     input_tokens = sum(
         int(getattr(tokens, name, 0) or 0)
         for name in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
     )
-    usage.record(str(getattr(response, "model", None) or model), input_tokens, int(tokens.output_tokens or 0))
+    response_model = str(getattr(response, "model", None) or model)
+    output_tokens = int(tokens.output_tokens or 0)
+    if usage is not None:
+        usage.record(response_model, input_tokens, output_tokens)
+    record_tokens(input_tokens, output_tokens, response_model)
 
 
 def _clamp(value: object) -> float:
@@ -186,14 +201,16 @@ class ClaudeLanguageModel:
         self._usage = usage
 
     def extract(self, text: str, ontology: Ontology) -> Extraction:
-        response = self._client.messages.create(
+        response = call_model(
+            self._client,
+            "extract",
+            self._usage,
             model=self._extraction_model,
             max_tokens=16000,
             system=f"{EXTRACTION_SYSTEM}\n\n{ontology_brief(ontology)}",
             messages=[{"role": "user", "content": f"<fragment>\n{text}\n</fragment>"}],
             output_config={"format": {"type": "json_schema", "schema": extraction_schema(ontology)}},
         )
-        record_usage(self._usage, self._extraction_model, response)
         return parse_extraction(response_json(response), ontology)
 
     def answer(self, question: str, contexts: Sequence[SearchHit]) -> AnswerDraft:
@@ -203,7 +220,11 @@ class ClaudeLanguageModel:
             "required": ["answer", "citations"],
             "additionalProperties": False,
         }
-        response = self._client.beta.messages.create(
+        response = call_model(
+            self._client,
+            "answer",
+            self._usage,
+            beta=True,
             model=self._answer_model,
             max_tokens=16000,
             betas=["server-side-fallback-2026-07-01"],
@@ -212,7 +233,6 @@ class ClaudeLanguageModel:
             messages=[{"role": "user", "content": f"{_sources_block(contexts)}\n\nQuestion: {question}"}],
             output_config={"format": {"type": "json_schema", "schema": schema}},
         )
-        record_usage(self._usage, self._answer_model, response)
         data = response_json(response)
         return AnswerDraft(str(data["answer"]), tuple(int(i) for i in data["citations"]))
 
@@ -235,7 +255,10 @@ class ClaudeJudge:
         self._usage = usage
 
     def judge(self, question: str, expected: str, answer: str, sources: Sequence[SearchHit]) -> Judgement:
-        response = self._client.messages.create(
+        response = call_model(
+            self._client,
+            "judge",
+            self._usage,
             model=self._model,
             max_tokens=4000,
             system=JUDGE_SYSTEM,
@@ -248,7 +271,6 @@ class ClaudeJudge:
             ],
             output_config={"format": {"type": "json_schema", "schema": JUDGE_SCHEMA}},
         )
-        record_usage(self._usage, self._model, response)
         data = response_json(response)
         return Judgement(_clamp(data["correctness"]), _clamp(data["groundedness"]), str(data["reason"]))
 
@@ -316,7 +338,10 @@ class ClaudeContextualizer:
         return [self._context(prefix, chunk) for chunk in chunks]
 
     def _context(self, prefix: str, chunk: str) -> str:
-        response = self._client.messages.create(
+        response = call_model(
+            self._client,
+            "contextualize",
+            self._usage,
             model=self._model,
             max_tokens=400,
             system=CONTEXT_SYSTEM,
@@ -330,7 +355,6 @@ class ClaudeContextualizer:
                 }
             ],
         )
-        record_usage(self._usage, self._model, response)
         if response.stop_reason == "refusal":
             return ""
         return " ".join(block.text for block in response.content if block.type == "text").strip()
@@ -368,14 +392,16 @@ class ClaudeCommunitySummarizer:
             "required": ["title", "summary"],
             "additionalProperties": False,
         }
-        response = self._client.messages.create(
+        response = call_model(
+            self._client,
+            "summarize",
+            self._usage,
             model=self._model,
             max_tokens=2000,
             system=COMMUNITY_SYSTEM,
             messages=[{"role": "user", "content": "<facts>\n" + "\n".join(facts) + "\n</facts>"}],
             output_config={"format": {"type": "json_schema", "schema": schema}},
         )
-        record_usage(self._usage, self._model, response)
         data = response_json(response)
         return str(data["title"]), str(data["summary"])
 

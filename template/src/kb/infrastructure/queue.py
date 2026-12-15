@@ -64,6 +64,14 @@ class PostgresJobQueue:
             ).fetchone()
         return row[0] if row and row[0] else None
 
+    def stats(self) -> tuple[int, float]:
+        with self._db.transaction() as connection:
+            row = connection.execute(
+                "SELECT count(*), coalesce(extract(epoch FROM now() - min(run_after)), 0) FROM job "
+                "WHERE status = 'queued' AND run_after <= now()"
+            ).fetchone()
+        return (int(row[0]), float(row[1])) if row else (0, 0.0)
+
     def counts(self) -> dict[str, int]:
         with self._db.transaction() as connection:
             rows = connection.execute("SELECT status, count(*) FROM job GROUP BY status").fetchall()

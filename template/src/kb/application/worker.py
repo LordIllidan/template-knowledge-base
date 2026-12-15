@@ -2,6 +2,7 @@
 a retry after a crash repeats work without duplicating facts."""
 
 import logging
+from collections.abc import Callable
 from datetime import timedelta
 
 from kb.application.communities import CommunityService
@@ -16,6 +17,7 @@ log = logging.getLogger(__name__)
 SYNC_SOURCE = "sync_source"
 FIND_MERGE_CANDIDATES = "find_merge_candidates"
 DETECT_COMMUNITIES = "detect_communities"
+PRUNE_AUDIT = "prune_audit"
 
 
 class Worker:
@@ -31,6 +33,7 @@ class Worker:
         resolution_minutes: int | None = None,
         communities: CommunityService | None = None,
         community_minutes: int | None = None,
+        prune_audit: Callable[[], int] | None = None,
     ) -> None:
         self._queue = queue
         self._documents = documents
@@ -45,10 +48,12 @@ class Worker:
             for kind, service, minutes in [
                 (FIND_MERGE_CANDIDATES, resolution, resolution_minutes),
                 (DETECT_COMMUNITIES, communities, community_minutes),
+                (PRUNE_AUDIT, prune_audit, 24 * 60),
             ]
             if service is not None and minutes is not None
         ]
         self._communities = communities
+        self._prune_audit = prune_audit
 
     def schedule_due_sources(self) -> list[str]:
         """Queue a sync for every enabled source whose interval has passed since the last queued sync."""
@@ -91,6 +96,8 @@ class Worker:
                 self._resolution.find_candidates()
             elif job.kind == DETECT_COMMUNITIES and self._communities is not None:
                 self._communities.refresh()
+            elif job.kind == PRUNE_AUDIT and self._prune_audit is not None:
+                log.info("audit events pruned: %d", self._prune_audit())
             elif job.kind == EXTRACT_CHUNK:
                 self._extraction.extract_chunk(int(job.payload["chunk_id"]), str(job.payload.get("profile", "default")))
             else:

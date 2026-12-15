@@ -29,6 +29,24 @@ def _agtype(value: object) -> Any:
     return json.loads(_AGTYPE_SUFFIX.sub("", str(value)))
 
 
+def _repair_restored_catalog(connection: Connection[TupleRow]) -> None:
+    """AGE identifies a graph by the oid of its schema (ag_graph.graphid, ag_label.graph). `pg_restore` creates
+    the schema with a new oid but restores the catalog rows with the old one ("graph with oid ... does not
+    exist"). Point the rows at the restored schema; a no-op (and no catalog write) on a healthy database."""
+    stale = connection.execute(
+        "SELECT graphid, namespace::oid FROM ag_catalog.ag_graph WHERE name = %s AND graphid <> namespace::oid",
+        (GRAPH,),
+    ).fetchone()
+    if stale is None:
+        return
+    # One statement: ag_label.graph references ag_graph.graphid and the key check runs at its end.
+    connection.execute(
+        "WITH graph AS (UPDATE ag_catalog.ag_graph SET graphid = %(new)s WHERE graphid = %(old)s) "
+        "UPDATE ag_catalog.ag_label SET graph = %(new)s WHERE graph = %(old)s",
+        {"old": stale[0], "new": stale[1]},
+    )
+
+
 class AgeGraphIndex:
     def __init__(self, database: Database, store: PostgresStore) -> None:
         self._db = database
@@ -116,6 +134,7 @@ class AgeGraphIndex:
     def rebuild(self) -> int:
         """Recreate the projection from the tables (after a restore or if the graph drifted)."""
         with self._db.transaction() as connection:
+            _repair_restored_catalog(connection)
             self._cypher(connection, "MATCH (e:Entity) DETACH DELETE e RETURN count(*)", {})
         relations = self._store.all_relations()
         self.upsert(self._store.all_entity_ids(), relations)

@@ -835,3 +835,47 @@ class PostgresStore:
             )
             for r in rows
         ]
+
+    # --- RateLimiter, AuditLog ----------------------------------------------------------------------------------
+
+    def acquire(self, subject: str, bucket: str, capacity: int, per_second: float) -> float:
+        with self._db.transaction() as connection:
+            row = connection.execute(
+                "SELECT tokens, extract(epoch FROM now() - updated_at) FROM rate_bucket "
+                "WHERE subject = %s AND bucket = %s FOR UPDATE",
+                (subject, bucket),
+            ).fetchone()
+            tokens = (
+                float(capacity) if row is None else min(float(capacity), float(row[0]) + float(row[1]) * per_second)
+            )
+            allowed = tokens >= 1
+            connection.execute(
+                "INSERT INTO rate_bucket (subject, bucket, tokens, updated_at) VALUES (%s, %s, %s, now()) "
+                "ON CONFLICT (subject, bucket) DO UPDATE SET tokens = EXCLUDED.tokens, updated_at = now()",
+                (subject, bucket, tokens - 1 if allowed else tokens),
+            )
+        return 0.0 if allowed else (1 - tokens) / per_second
+
+    def record(self, subject: str, action: str, target: str, query_hash: str | None, query: str | None) -> None:
+        with self._db.transaction() as connection:
+            connection.execute(
+                "INSERT INTO audit_event (subject, action, target, query_hash, query) VALUES (%s, %s, %s, %s, %s)",
+                (subject, action, target, query_hash, query),
+            )
+
+    def audit_events(self, subject: str, limit: int = 50) -> list[tuple[str, str, str | None, str | None]]:
+        """(action, target, query_hash, query) of a subject, newest first (operations, tests)."""
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT action, target, query_hash, query FROM audit_event WHERE subject = %s "
+                "ORDER BY id DESC LIMIT %s",
+                (subject, limit),
+            ).fetchall()
+        return [(str(r[0]), str(r[1]), r[2], r[3]) for r in rows]
+
+    def prune(self, older_than_days: int) -> int:
+        with self._db.transaction() as connection:
+            cursor = connection.execute(
+                "DELETE FROM audit_event WHERE at < now() - make_interval(days => %s)", (older_than_days,)
+            )
+            return cursor.rowcount

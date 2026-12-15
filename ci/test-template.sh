@@ -3,7 +3,8 @@
 # and runs the generated repo's gates (`just check`: ruff format/lint, mypy strict, deptry, ontology lint,
 # OpenAPI, unit + architecture + integration tests against PostgreSQL 18 + pgvector + Apache AGE including
 # the retrieval/extraction eval thresholds, coverage, contract drift). The first variant also gets the
-# container checks (hadolint, image build, smoke test) and workflow lint (actionlint, zizmor).
+# container checks (hadolint, image build, smoke test), the Kubernetes manifest check (kustomize +
+# kubeconform) and workflow lint (actionlint, zizmor).
 # Used locally and in this repo's CI (.github/workflows/template.yml). Needs Docker, uv, just, copier.
 #
 # Usage: ci/test-template.sh [out_dir]
@@ -59,6 +60,13 @@ image_smoke() {
   echo "::endgroup::"
 }
 
+deploy_check() {
+  local dir="$1"
+  echo "::group::$dir: kustomize build + kubeconform (deploy/overlays/*)"
+  (cd "$OUT/$dir" && just deploy-check)
+  echo "::endgroup::"
+}
+
 workflow_lint() {
   local dir="$1"
   echo "::group::$dir: actionlint + zizmor + shellcheck"
@@ -76,6 +84,7 @@ render kb-legal --data project_name=kb-legal --data http_port=5101 \
 run_gates kb-example
 run_gates kb-legal
 image_smoke kb-example
+deploy_check kb-example
 workflow_lint kb-example
 
 echo "All knowledge-base variants passed"
