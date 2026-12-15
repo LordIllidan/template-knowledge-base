@@ -212,6 +212,9 @@ def test_mcp_tools_answer_from_the_knowledge_base(kb: Container) -> None:
     assert '"grounded": true' in asyncio.run(call("answer", {"question": "Ile trwa gwarancja?"}))
     assert "worksFor" in asyncio.run(call("ontology", {}))
     assert "[]" in asyncio.run(call("path_between", {"from_entity_id": -1, "to_entity_id": -2}))
+    queue = asyncio.run(call("curation_queue", {"limit": 5}))
+    assert '"rejected_facts"' in queue
+    assert '"merge_candidates"' in queue
 
 
 def test_cli_checks_ontology_runs_eval_and_rebuilds_the_graph(

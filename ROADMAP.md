@@ -44,10 +44,11 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 ## Etap 2: graf i ontologia w praktyce (P2)
 
 ### 2.1 Kurator faktów
-- [ ] Scope `kb.curate`; API: lista odrzuconych faktów i kandydatów do scalenia (filtry, paginacja),
+- [x] Scope `kb.curate`; API: lista odrzuconych faktów i kandydatów do scalenia (filtry, paginacja),
       akceptuj / odrzuć / scal; każda decyzja w `curation_log` (kto, kiedy, co).
-- [ ] Zaakceptowany fakt przechodzi ponownie `Ontology.check` i SHACL (kurator nie obchodzi ontologii).
-- [ ] Narzędzie MCP tylko do odczytu kolejki (agent proponuje, człowiek decyduje).
+- [x] Zaakceptowany fakt przechodzi ponownie `Ontology.check` (kurator nie obchodzi ontologii); cały graf
+      sprawdza SHACL (`kb ontology validate`).
+- [x] Narzędzie MCP tylko do odczytu kolejki (agent proponuje, człowiek decyduje).
 
 ### 2.2 Wersjonowanie ontologii
 - [ ] Snapshot ontologii (hash + lista klas/relacji) zapisany przy każdej ekstrakcji.
@@ -118,7 +119,7 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 
 | Etap | Gałąź | PR | Stan |
 |---|---|---|---|
-| 1 | `feat/roadmap-1-quality` | — | w toku |
-| 2 | `feat/roadmap-2-graph` | — | — |
+| 1 | `feat/roadmap-1-quality` | #3 | gotowe, CI |
+| 2 | `feat/roadmap-2-graph` | — | w toku |
 | 3 | `feat/roadmap-3-production` | — | — |
 | 4 | `feat/roadmap-4-extensions` | — | — |

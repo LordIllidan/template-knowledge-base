@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 
 from kb.application.answering import AnsweringService
+from kb.application.curation import CurationService
 from kb.application.evaluation import EvaluationService
 from kb.application.extraction import ExtractionService
 from kb.application.ingestion import IngestionService
@@ -112,6 +113,7 @@ class Container:
     worker: Worker
     usage: UsageMeter
     resolution: EntityResolutionService
+    curation: CurationService
 
     def close(self) -> None:
         self.database.close()
@@ -190,4 +192,5 @@ def build(
         worker,
         usage,
         resolution,
+        CurationService(store, extraction, resolution, ontology),
     )

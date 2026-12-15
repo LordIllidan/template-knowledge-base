@@ -1,6 +1,24 @@
 {
   "components": {
     "schemas": {
+      "AcceptedFact": {
+        "properties": {
+          "entities": {
+            "title": "Entities",
+            "type": "integer"
+          },
+          "relations": {
+            "title": "Relations",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "entities",
+          "relations"
+        ],
+        "title": "AcceptedFact",
+        "type": "object"
+      },
       "AnswerRequest": {
         "additionalProperties": false,
         "properties": {
@@ -180,6 +198,66 @@
         "title": "Hit",
         "type": "object"
       },
+      "MergeCandidateItem": {
+        "properties": {
+          "entity": {
+            "$ref": "#/components/schemas/Entity"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Entity"
+          }
+        },
+        "required": [
+          "id",
+          "entity",
+          "target",
+          "score",
+          "reason",
+          "status"
+        ],
+        "title": "MergeCandidateItem",
+        "type": "object"
+      },
+      "MergeResult": {
+        "properties": {
+          "moved_relation_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Moved Relation Ids",
+            "type": "array"
+          },
+          "removed_relation_ids": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Removed Relation Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "moved_relation_ids",
+          "removed_relation_ids"
+        ],
+        "title": "MergeResult",
+        "type": "object"
+      },
       "OntologyItem": {
         "properties": {
           "definition": {
@@ -278,6 +356,63 @@
           "relations"
         ],
         "title": "OntologyResponse",
+        "type": "object"
+      },
+      "RejectedFactItem": {
+        "properties": {
+          "chunk_id": {
+            "title": "Chunk Id",
+            "type": "integer"
+          },
+          "entities": {
+            "description": "[name, class IRI] as extracted",
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Entities",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "item": {
+            "title": "Item",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "relations": {
+            "description": "[subject, relation IRI, object] as extracted",
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Relations",
+            "type": "array"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "chunk_id",
+          "item",
+          "reason",
+          "status",
+          "entities",
+          "relations"
+        ],
+        "title": "RejectedFactItem",
         "type": "object"
       },
       "Relation": {
@@ -496,6 +631,335 @@
         "summary": "Answer",
         "tags": [
           "answer"
+        ]
+      }
+    },
+    "/api/curation/merge-candidates": {
+      "get": {
+        "description": "Entities that may be the same thing under two names, highest score first.",
+        "operationId": "merge_candidates_api_curation_merge_candidates_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "open",
+              "pattern": "^(open|rejected)$",
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MergeCandidateItem"
+                  },
+                  "title": "Response Merge Candidates Api Curation Merge Candidates Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Merge Candidates",
+        "tags": [
+          "curation"
+        ]
+      }
+    },
+    "/api/curation/merge-candidates/{candidate_id}/merge": {
+      "post": {
+        "operationId": "merge_api_curation_merge_candidates__candidate_id__merge_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "title": "Candidate Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Merge",
+        "tags": [
+          "curation"
+        ]
+      }
+    },
+    "/api/curation/merge-candidates/{candidate_id}/reject": {
+      "post": {
+        "operationId": "reject_merge_api_curation_merge_candidates__candidate_id__reject_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "candidate_id",
+            "required": true,
+            "schema": {
+              "title": "Candidate Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reject Merge",
+        "tags": [
+          "curation"
+        ]
+      }
+    },
+    "/api/curation/rejected-facts": {
+      "get": {
+        "description": "Facts the ontology rejected at extraction, for review.",
+        "operationId": "rejected_facts_api_curation_rejected_facts_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "default": "open",
+              "pattern": "^(open|accepted|dismissed)$",
+              "title": "Status",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RejectedFactItem"
+                  },
+                  "title": "Response Rejected Facts Api Curation Rejected Facts Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rejected Facts",
+        "tags": [
+          "curation"
+        ]
+      }
+    },
+    "/api/curation/rejected-facts/{fact_id}/accept": {
+      "post": {
+        "description": "Store the fact if the current ontology allows it (409 with the reasons otherwise).",
+        "operationId": "accept_fact_api_curation_rejected_facts__fact_id__accept_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fact_id",
+            "required": true,
+            "schema": {
+              "title": "Fact Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedFact"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Accept Fact",
+        "tags": [
+          "curation"
+        ]
+      }
+    },
+    "/api/curation/rejected-facts/{fact_id}/dismiss": {
+      "post": {
+        "operationId": "dismiss_fact_api_curation_rejected_facts__fact_id__dismiss_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "fact_id",
+            "required": true,
+            "schema": {
+              "title": "Fact Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Dismiss Fact",
+        "tags": [
+          "curation"
         ]
       }
     },

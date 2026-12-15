@@ -83,4 +83,26 @@ def create_server(container: Container) -> MCPServer:
             },
         }
 
+    @server.tool()
+    def curation_queue(limit: int = 20) -> dict[str, Any]:
+        """Open review items: facts the ontology rejected and entities that may be duplicates. Read-only:
+        propose decisions to a human curator (API scope kb.curate); do not try to apply them."""
+        queue = container.curation.queue(min(max(limit, 1), 100))
+        return {
+            "rejected_facts": [
+                {"id": f.id, "item": f.item, "reason": f.reason, "chunk_id": f.chunk_id} for f in queue.rejected_facts
+            ],
+            "merge_candidates": [
+                {
+                    "id": c.id,
+                    "entity": c.entity.name,
+                    "target": c.target.name,
+                    "class": local_name(c.target.class_iri),
+                    "score": round(c.score, 3),
+                    "reason": c.reason,
+                }
+                for c in queue.merge_candidates
+            ],
+        }
+
     return server

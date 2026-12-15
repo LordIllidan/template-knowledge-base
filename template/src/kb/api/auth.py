@@ -11,6 +11,7 @@ from kb.infrastructure.settings import Settings
 
 READ = "kb.read"
 ADMIN = "kb.admin"
+CURATE = "kb.curate"
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -28,7 +29,7 @@ class Authenticator:
     def authenticate(self, token: str | None) -> Principal:
         if self._jwks is None:
             if self._settings.auth_dev_subject:
-                return Principal(self._settings.auth_dev_subject, frozenset(), frozenset({READ, ADMIN}))
+                return Principal(self._settings.auth_dev_subject, frozenset(), frozenset({READ, ADMIN, CURATE}))
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "authentication is not configured (AUTH_ISSUER)")
         if not token:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "missing bearer token", {"WWW-Authenticate": "Bearer"})

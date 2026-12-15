@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from kb.domain.model import Answer, EntityView, RelationView, SearchHit, Subgraph
+from kb.domain.model import Answer, EntityView, MergeCandidate, RejectedFact, RelationView, SearchHit, Subgraph
 from kb.domain.ontology import Ontology, local_name
 
 
@@ -152,3 +152,55 @@ class OntologyResponse(BaseModel):
 class SyncAccepted(BaseModel):
     source_id: str
     status: str = "queued"
+
+
+class RejectedFactItem(BaseModel):
+    id: int
+    chunk_id: int
+    item: str
+    reason: str
+    status: str
+    entities: list[list[str]] = Field(description="[name, class IRI] as extracted")
+    relations: list[list[str]] = Field(description="[subject, relation IRI, object] as extracted")
+
+    @classmethod
+    def of(cls, fact: RejectedFact) -> "RejectedFactItem":
+        return cls(
+            id=fact.id,
+            chunk_id=fact.chunk_id,
+            item=fact.item,
+            reason=fact.reason,
+            status=fact.status,
+            entities=[[e.name, e.class_iri] for e in fact.fact.entities],
+            relations=[[r.subject, r.relation_iri, r.object] for r in fact.fact.relations],
+        )
+
+
+class MergeCandidateItem(BaseModel):
+    id: int
+    entity: Entity
+    target: Entity
+    score: float
+    reason: str
+    status: str
+
+    @classmethod
+    def of(cls, candidate: MergeCandidate) -> "MergeCandidateItem":
+        return cls(
+            id=candidate.id,
+            entity=Entity.of(candidate.entity),
+            target=Entity.of(candidate.target),
+            score=candidate.score,
+            reason=candidate.reason,
+            status=candidate.status,
+        )
+
+
+class AcceptedFact(BaseModel):
+    entities: int
+    relations: int
+
+
+class MergeResult(BaseModel):
+    moved_relation_ids: list[int]
+    removed_relation_ids: list[int]

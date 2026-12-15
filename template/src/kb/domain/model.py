@@ -50,10 +50,12 @@ class Extraction:
 
 @dataclass(frozen=True, slots=True)
 class Rejection:
-    """A fact the ontology does not allow; kept for human review instead of entering the graph."""
+    """A fact the ontology does not allow; kept for human review instead of entering the graph. `fact` is the
+    part of the extraction that produced it, so a curator can accept it once the ontology allows it."""
 
     item: str
     reason: str
+    fact: Extraction = Extraction()
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,3 +140,13 @@ class MergeOutcome:
 
     moved_relation_ids: tuple[int, ...]
     removed_relation_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RejectedFact:
+    id: int
+    chunk_id: int
+    item: str
+    reason: str
+    fact: Extraction
+    status: str = "open"

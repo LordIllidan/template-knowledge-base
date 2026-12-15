@@ -6,7 +6,8 @@ from fastapi import FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 
 from kb.api import schemas
-from kb.api.auth import ADMIN, READ, Authenticator, require
+from kb.api.auth import ADMIN, CURATE, READ, Authenticator, require
+from kb.application.curation import CurationConflictError
 from kb.application.worker import SYNC_SOURCE
 from kb.bootstrap import Container
 from kb.domain.model import Principal
@@ -31,10 +32,19 @@ def create_app(container: Container, authenticator: Authenticator | None = None)
     app.state.authenticator = authenticator or Authenticator(container.settings)
     reader = Annotated[Principal, require(READ)]
     admin = Annotated[Principal, require(ADMIN)]
+    curator = Annotated[Principal, require(CURATE)]
 
     @app.exception_handler(ValueError)
     async def bad_request(_: Request, error: ValueError) -> JSONResponse:
         return _problem(400, "Invalid request", str(error))
+
+    @app.exception_handler(CurationConflictError)
+    async def conflict(_: Request, error: CurationConflictError) -> JSONResponse:
+        return _problem(409, "Conflict", str(error))
+
+    @app.exception_handler(KeyError)
+    async def not_found(_: Request, error: KeyError) -> JSONResponse:
+        return _problem(404, "Not found", str(error.args[0] if error.args else error))
 
     @app.exception_handler(HTTPException)
     async def http_error(_: Request, error: HTTPException) -> JSONResponse:
@@ -88,5 +98,47 @@ def create_app(container: Container, authenticator: Authenticator | None = None)
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"unknown source {source_id}")
         container.queue.enqueue(SYNC_SOURCE, {"source_id": source_id}, dedupe_key=source_id)
         return schemas.SyncAccepted(source_id=source_id)
+
+    @app.get("/api/curation/rejected-facts", tags=["curation"])
+    def rejected_facts(
+        _: curator,
+        status_filter: Annotated[str, Query(alias="status", pattern="^(open|accepted|dismissed)$")] = "open",
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> list[schemas.RejectedFactItem]:
+        """Facts the ontology rejected at extraction, for review."""
+        return [schemas.RejectedFactItem.of(f) for f in container.curation.rejected_facts(status_filter, limit, offset)]
+
+    @app.post("/api/curation/rejected-facts/{fact_id}/accept", tags=["curation"])
+    def accept_fact(fact_id: int, principal: curator) -> schemas.AcceptedFact:
+        """Store the fact if the current ontology allows it (409 with the reasons otherwise)."""
+        entities, relations = container.curation.accept(fact_id, principal.subject)
+        return schemas.AcceptedFact(entities=entities, relations=relations)
+
+    @app.post("/api/curation/rejected-facts/{fact_id}/dismiss", tags=["curation"], status_code=204)
+    def dismiss_fact(fact_id: int, principal: curator) -> None:
+        container.curation.dismiss(fact_id, principal.subject)
+
+    @app.get("/api/curation/merge-candidates", tags=["curation"])
+    def merge_candidates(
+        _: curator,
+        status_filter: Annotated[str, Query(alias="status", pattern="^(open|rejected)$")] = "open",
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+        offset: Annotated[int, Query(ge=0)] = 0,
+    ) -> list[schemas.MergeCandidateItem]:
+        """Entities that may be the same thing under two names, highest score first."""
+        return [schemas.MergeCandidateItem.of(c) for c in container.resolution.candidates(status_filter, limit, offset)]
+
+    @app.post("/api/curation/merge-candidates/{candidate_id}/merge", tags=["curation"])
+    def merge(candidate_id: int, principal: curator) -> schemas.MergeResult:
+        outcome = container.curation.merge(candidate_id, principal.subject)
+        return schemas.MergeResult(
+            moved_relation_ids=list(outcome.moved_relation_ids),
+            removed_relation_ids=list(outcome.removed_relation_ids),
+        )
+
+    @app.post("/api/curation/merge-candidates/{candidate_id}/reject", tags=["curation"], status_code=204)
+    def reject_merge(candidate_id: int, principal: curator) -> None:
+        container.curation.reject_merge(candidate_id, principal.subject)
 
     return app

@@ -3,6 +3,7 @@ transaction per call). Every query that returns content filters by document ACL 
 
 import json
 from collections.abc import Mapping, Sequence
+from typing import Any
 
 from psycopg import Connection, sql
 from psycopg.rows import TupleRow
@@ -10,10 +11,14 @@ from psycopg.rows import TupleRow
 from kb.application.ports import ChunkText, EmbeddingSpace, StoredChunk
 from kb.domain.model import (
     EntityView,
+    ExtractedEntity,
+    ExtractedRelation,
+    Extraction,
     MergeCandidate,
     MergeOutcome,
     ParsedDocument,
     Principal,
+    RejectedFact,
     Rejection,
     RelationView,
     SearchHit,
@@ -30,6 +35,20 @@ def _one(row: tuple[object, ...] | None) -> tuple[object, ...]:
 
 VISIBLE = sql.SQL("d.deleted_at IS NULL AND (d.acl = '{}' OR d.acl && %(groups)s::text[])")
 SIMILAR_NAME = 0.45
+
+
+def extraction_json(extraction: Extraction) -> dict[str, Any]:
+    return {
+        "entities": [[e.name, e.class_iri] for e in extraction.entities],
+        "relations": [[r.subject, r.relation_iri, r.object] for r in extraction.relations],
+    }
+
+
+def extraction_from_json(data: Mapping[str, Any]) -> Extraction:
+    return Extraction(
+        tuple(ExtractedEntity(str(n), str(c)) for n, c in data.get("entities", [])),
+        tuple(ExtractedRelation(str(s), str(r), str(o)) for s, r, o in data.get("relations", [])),
+    )
 
 
 class PostgresStore:
@@ -275,8 +294,8 @@ class PostgresStore:
             return
         with self._db.transaction() as connection, connection.cursor() as cursor:
             cursor.executemany(
-                "INSERT INTO rejected_fact (chunk_id, extractor, item, reason) VALUES (%s, %s, %s, %s)",
-                [(chunk_id, extractor, r.item, r.reason) for r in rejections],
+                "INSERT INTO rejected_fact (chunk_id, extractor, item, reason, fact) VALUES (%s, %s, %s, %s, %s)",
+                [(chunk_id, extractor, r.item, r.reason, json.dumps(extraction_json(r.fact))) for r in rejections],
             )
 
     def prune_orphans(self) -> tuple[list[int], list[int]]:
@@ -594,3 +613,42 @@ class PostgresStore:
                 (entity_id, merged[1], target_id, target[1], merged[3], len(moved), len(removed), decided_by),
             )
         return MergeOutcome(tuple(moved), tuple(removed))
+
+    # --- CurationStore ----------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _rejected(r: tuple[object, ...]) -> RejectedFact:
+        fact = r[4] if isinstance(r[4], dict) else {}
+        return RejectedFact(int(str(r[0])), int(str(r[1])), str(r[2]), str(r[3]), extraction_from_json(fact), str(r[5]))
+
+    def rejected_facts(self, status: str, limit: int, offset: int = 0) -> list[RejectedFact]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT id, chunk_id, item, reason, fact, status FROM rejected_fact WHERE status = %s "
+                "ORDER BY created_at, id LIMIT %s OFFSET %s",
+                (status, limit, offset),
+            ).fetchall()
+        return [self._rejected(r) for r in rows]
+
+    def rejected_fact(self, fact_id: int) -> RejectedFact | None:
+        with self._db.transaction() as connection:
+            row = connection.execute(
+                "SELECT id, chunk_id, item, reason, fact, status FROM rejected_fact WHERE id = %s", (fact_id,)
+            ).fetchone()
+        return None if row is None else self._rejected(row)
+
+    def decide_rejected_fact(self, fact_id: int, status: str, curator: str) -> bool:
+        with self._db.transaction() as connection:
+            row = connection.execute(
+                "UPDATE rejected_fact SET status = %s, decided_by = %s, reviewed_at = now() "
+                "WHERE id = %s AND status = 'open' RETURNING id",
+                (status, curator, fact_id),
+            ).fetchone()
+        return row is not None
+
+    def log_curation(self, curator: str, action: str, target: str, detail: Mapping[str, Any]) -> None:
+        with self._db.transaction() as connection:
+            connection.execute(
+                "INSERT INTO curation_log (curator, action, target, detail) VALUES (%s, %s, %s, %s)",
+                (curator, action, target, json.dumps(dict(detail))),
+            )

@@ -14,6 +14,7 @@ from kb.domain.model import (
     MergeOutcome,
     ParsedDocument,
     Principal,
+    RejectedFact,
     Rejection,
     RelationView,
     SearchHit,
@@ -143,6 +144,18 @@ class EntityResolutionStore(Protocol):
     def merge_entities(self, entity_id: int, target_id: int, decided_by: str) -> MergeOutcome:
         """Move relations, evidence, aliases and the concept of `entity_id` to `target_id`, delete it, log it."""
         ...
+
+
+class CurationStore(Protocol):
+    def rejected_facts(self, status: str, limit: int, offset: int = 0) -> list[RejectedFact]: ...
+
+    def rejected_fact(self, fact_id: int) -> RejectedFact | None: ...
+
+    def decide_rejected_fact(self, fact_id: int, status: str, curator: str) -> bool:
+        """Close an open rejected fact as accepted or dismissed; False when it is not open."""
+        ...
+
+    def log_curation(self, curator: str, action: str, target: str, detail: Mapping[str, Any]) -> None: ...
 
 
 class AnswerJudge(Protocol):

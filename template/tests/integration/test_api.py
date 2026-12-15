@@ -8,10 +8,10 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from kb.api.app import create_app
-from kb.api.auth import ADMIN, READ, Authenticator
+from kb.api.auth import ADMIN, CURATE, READ, Authenticator
 from kb.bootstrap import Container
 from kb.cli import main
-from kb.domain.model import Principal
+from kb.domain.model import ExtractedEntity, ExtractedRelation, Extraction, Principal, Rejection
 from tests.integration.conftest import ROOT
 
 pytestmark = pytest.mark.integration
@@ -21,6 +21,7 @@ TOKENS = {
     "manager": Principal("manager", frozenset({"management"}), frozenset({READ})),
     "admin": Principal("admin", frozenset(), frozenset({READ, ADMIN})),
     "nobody": Principal("nobody"),
+    "curator": Principal("curator", frozenset(), frozenset({READ, CURATE})),
 }
 
 
@@ -115,3 +116,27 @@ def test_committed_openapi_contract_is_up_to_date(capsys: pytest.CaptureFixture[
     assert main(["openapi", "--check", str(ROOT / "docs" / "api" / "openapi.json")]) == 0
     assert json.loads((ROOT / "docs" / "api" / "openapi.json").read_text("utf-8"))["info"]["title"]
     capsys.readouterr()
+
+
+def test_curator_reviews_rejected_facts_and_merge_candidates(client: TestClient, kb: Container) -> None:
+    ns = kb.ontology.namespace
+    chunk_id = kb.search.hybrid("gwarancja", Principal("t"), 1)[0].chunk_id
+    fact = Extraction(
+        (ExtractedEntity("Aura 12", f"{ns}Product"), ExtractedEntity("Nordwind", f"{ns}Organization")),
+        (ExtractedRelation("Aura 12", f"{ns}manufactures", "Nordwind"),),
+    )
+    kb.store.save_rejections(chunk_id, "test", [Rejection("relation 'Aura 12' manufactures 'Nordwind'", "range", fact)])
+
+    assert client.get("/api/curation/rejected-facts", headers=auth("reader")).status_code == 403
+    listed = client.get("/api/curation/rejected-facts", headers=auth("curator")).json()
+    item = next(i for i in listed if i["chunk_id"] == chunk_id and i["item"].startswith("relation 'Aura 12'"))
+    assert item["relations"] == [["Aura 12", f"{ns}manufactures", "Nordwind"]]
+
+    conflict = client.post(f"/api/curation/rejected-facts/{item['id']}/accept", headers=auth("curator"))
+    assert conflict.status_code == 409
+    assert "still rejects" in conflict.json()["detail"]
+    assert client.post(f"/api/curation/rejected-facts/{item['id']}/dismiss", headers=auth("curator")).status_code == 204
+    assert client.post(f"/api/curation/rejected-facts/{item['id']}/dismiss", headers=auth("curator")).status_code == 404
+    assert client.get("/api/curation/merge-candidates", headers=auth("curator")).status_code == 200
+    assert client.post("/api/curation/merge-candidates/999999/merge", headers=auth("curator")).status_code == 404
+    assert client.post("/api/curation/merge-candidates/999999/reject", headers=auth("curator")).status_code == 404

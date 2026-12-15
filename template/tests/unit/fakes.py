@@ -19,6 +19,7 @@ from kb.domain.model import (
     MergeOutcome,
     ParsedDocument,
     Principal,
+    RejectedFact,
     Rejection,
     RelationView,
     SearchHit,
@@ -219,6 +220,8 @@ class InMemoryKnowledgeBase:
         self.aliases: dict[tuple[str, str], int] = {}
         self.merge_proposals: dict[int, MergeCandidate] = {}
         self.merge_log: list[tuple[int, int, str]] = []
+        self.curation_log: list[tuple[str, str, str]] = []
+        self.rejected: dict[int, RejectedFact] = {}
         self.runs: set[tuple[int, str]] = set()
         self.rejections: list[tuple[int, Rejection]] = []
         self._ids = 0
@@ -348,6 +351,26 @@ class InMemoryKnowledgeBase:
 
     def save_rejections(self, chunk_id: int, extractor: str, rejections: Sequence[Rejection]) -> None:
         self.rejections += [(chunk_id, r) for r in rejections]
+        for r in rejections:
+            fact_id = self._next()
+            self.rejected[fact_id] = RejectedFact(fact_id, chunk_id, r.item, r.reason, r.fact)
+
+    # CurationStore
+    def rejected_facts(self, status: str, limit: int, offset: int = 0) -> list[RejectedFact]:
+        return [f for f in self.rejected.values() if f.status == status][offset : offset + limit]
+
+    def rejected_fact(self, fact_id: int) -> RejectedFact | None:
+        return self.rejected.get(fact_id)
+
+    def decide_rejected_fact(self, fact_id: int, status: str, curator: str) -> bool:
+        fact = self.rejected.get(fact_id)
+        if fact is None or fact.status != "open":
+            return False
+        self.rejected[fact_id] = replace(fact, status=status)
+        return True
+
+    def log_curation(self, curator: str, action: str, target: str, detail: Mapping[str, Any]) -> None:
+        self.curation_log.append((curator, action, target))
 
     def prune_orphans(self) -> tuple[list[int], list[int]]:
         proven_relations = {e.relation_id for e in self.evidence}
