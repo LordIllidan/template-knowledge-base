@@ -106,3 +106,13 @@ class Answer:
     text: str
     citations: tuple[SearchHit, ...]
     grounded: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Judgement:
+    """A judge's scores of one answer, each 0..1: agreement with the expected answer, and how much of the
+    answer the cited sources support."""
+
+    correctness: float
+    groundedness: float
+    reason: str = ""

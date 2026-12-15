@@ -13,6 +13,7 @@ from kb.domain.model import (
     ExtractedEntity,
     ExtractedRelation,
     Extraction,
+    Judgement,
     ParsedDocument,
     Principal,
     Rejection,
@@ -133,6 +134,18 @@ class FakeLanguageModel:
         if self.draft is not None:
             return self.draft
         return AnswerDraft(contexts[0].content, (contexts[0].chunk_id,)) if contexts else AnswerDraft("?", ())
+
+
+@dataclass
+class FakeJudge:
+    """Correct when the answer contains the expected text; grounded when it cites anything."""
+
+    judged: list[str] = field(default_factory=list[str])
+
+    def judge(self, question: str, expected: str, answer: str, sources: Sequence[SearchHit]) -> Judgement:
+        self.judged.append(question)
+        correct = 1.0 if expected.casefold() in answer.casefold() else 0.0
+        return Judgement(correct, 1.0 if sources else 0.0, "contains the reference" if correct else "differs")
 
 
 @dataclass

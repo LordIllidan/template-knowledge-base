@@ -15,6 +15,7 @@ decides what may enter the graph. Read `ARCHITECTURE.md` before adding modules o
 | `just check` | full gate = CI: + integration tests (Testcontainers) incl. the eval thresholds, coverage, contract drift |
 | `just ontology` | ontology completeness and `sources.yaml` profiles against it |
 | `just eval` | retrieval/extraction metrics on the local database (after `just sync`) |
+| `just eval-live` | the same cases with OpenAI embeddings and Claude, answers judged, cost counted (`eval/live.yaml`); costs money, ask before running |
 | `uv run pytest tests/unit/domain/test_ontology.py -q` | one test module |
 
 ## Map

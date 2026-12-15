@@ -11,12 +11,14 @@ import httpx
 import pytest
 
 from kb.application.ports import EmbeddingSpace
+from kb.application.usage import ModelUsage, UsageMeter
 from kb.bootstrap import Container
 from kb.cli import main
 from kb.domain.model import SearchHit
 from kb.infrastructure.connectors import FilesystemConnector, HttpConnector
 from kb.infrastructure.embedders import OpenAICompatibleEmbedder
 from kb.infrastructure.llm import (
+    ClaudeJudge,
     ClaudeLanguageModel,
     NoLanguageModel,
     RecordedLanguageModel,
@@ -38,17 +40,19 @@ HIT = SearchHit(7, "g.md", "Gwarancja", "", "Gwarancja trwa 5 lat. Serwis 48 h."
 class StubMessages:
     """Records the request and returns a canned Messages API response."""
 
-    def __init__(self, text: str, stop_reason: str = "end_turn") -> None:
+    def __init__(self, text: str, stop_reason: str = "end_turn", usage: SimpleNamespace | None = None) -> None:
         self.requests: list[dict[str, Any]] = []
-        self._response = SimpleNamespace(stop_reason=stop_reason, content=[SimpleNamespace(type="text", text=text)])
+        self._response = SimpleNamespace(
+            stop_reason=stop_reason, content=[SimpleNamespace(type="text", text=text)], usage=usage
+        )
 
     def create(self, **request: Any) -> SimpleNamespace:
         self.requests.append(request)
         return self._response
 
 
-def stub_client(text: str, stop_reason: str = "end_turn") -> Any:
-    messages = StubMessages(text, stop_reason)
+def stub_client(text: str, stop_reason: str = "end_turn", usage: SimpleNamespace | None = None) -> Any:
+    messages = StubMessages(text, stop_reason, usage)
     return SimpleNamespace(messages=messages, beta=SimpleNamespace(messages=messages))
 
 
@@ -98,6 +102,35 @@ def test_claude_answer_cites_and_falls_back_on_refusal_server_side() -> None:
     assert (request["model"], request["fallbacks"]) == ("claude-opus-5-5", "default")
     assert '<source id="7"' in request["messages"][0]["content"]
     assert (draft.text, draft.cited_chunk_ids) == ("Pięć lat.", (7,))
+
+
+def test_claude_usage_counts_cache_tokens_as_input() -> None:
+    usage = UsageMeter()
+    tokens = SimpleNamespace(
+        input_tokens=100, cache_creation_input_tokens=50, cache_read_input_tokens=None, output_tokens=20
+    )
+    model = ClaudeLanguageModel("claude-haiku-5-5", "claude-opus-5-5", stub_client(json.dumps({}), usage=tokens), usage)
+
+    model.extract("Anna pracuje.", ONTOLOGY)
+
+    assert usage.snapshot() == {"claude-haiku-5-5": ModelUsage(1, 150, 20)}
+
+
+def test_claude_judge_grades_against_reference_and_sources() -> None:
+    usage = UsageMeter()
+    tokens = SimpleNamespace(input_tokens=10, output_tokens=5)
+    client = stub_client(json.dumps({"correctness": 1.4, "groundedness": -0.2, "reason": "ok"}), usage=tokens)
+    judge = ClaudeJudge("claude-opus-5-5", client, usage)
+
+    judgement = judge.judge("Ile trwa gwarancja?", "5 lat", "Pięć lat [7].", [HIT])
+
+    request = client.messages.requests[0]
+    assert request["model"] == "claude-opus-5-5"
+    assert request["output_config"]["format"]["schema"]["required"] == ["correctness", "groundedness", "reason"]
+    assert "<reference_answer>5 lat</reference_answer>" in request["messages"][0]["content"]
+    assert '<source id="7"' in request["messages"][0]["content"]
+    assert (judgement.correctness, judgement.groundedness, judgement.reason) == (1.0, 0.0, "ok")
+    assert usage.snapshot()["claude-opus-5-5"] == ModelUsage(1, 10, 5)
 
 
 @pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])

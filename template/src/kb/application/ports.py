@@ -9,6 +9,7 @@ from typing import Any, Protocol
 from kb.domain.model import (
     EntityView,
     Extraction,
+    Judgement,
     ParsedDocument,
     Principal,
     Rejection,
@@ -93,6 +94,12 @@ class LanguageModel(Protocol):
 
     def answer(self, question: str, contexts: Sequence[SearchHit]) -> AnswerDraft:
         """An answer that cites the chunk ids it is based on."""
+        ...
+
+
+class AnswerJudge(Protocol):
+    def judge(self, question: str, expected: str, answer: str, sources: Sequence[SearchHit]) -> Judgement:
+        """Scores of `answer` against the `expected` answer and the `sources` it cites."""
         ...
 
 

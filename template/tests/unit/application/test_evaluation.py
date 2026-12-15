@@ -1,13 +1,20 @@
+from collections.abc import Sequence
+from typing import Any
+
 import pytest
 from pydantic import ValidationError
 
-from kb.application.evaluation import EvaluationService, parse_suite
+from kb.application.answering import AnsweringService
+from kb.application.evaluation import EvaluationService, parse_suite, parse_thresholds
+from kb.application.ports import AnswerDraft
 from kb.application.search import SearchService
-from kb.domain.model import ParsedDocument
+from kb.application.usage import ModelUsage, UsageMeter
+from kb.domain.model import Judgement, ParsedDocument, SearchHit
 from kb.domain.text import TextChunk
 from tests.unit.fakes import (
     FakeEmbedder,
     FakeGraph,
+    FakeJudge,
     FakeLanguageModel,
     InMemoryKnowledgeBase,
     extraction,
@@ -15,7 +22,9 @@ from tests.unit.fakes import (
 )
 
 
-def evaluation(model: FakeLanguageModel | None = None) -> EvaluationService:
+def evaluation(
+    model: FakeLanguageModel | None = None, judge: FakeJudge | None = None, usage: UsageMeter | None = None
+) -> EvaluationService:
     store = InMemoryKnowledgeBase()
     embedder = FakeEmbedder()
     for uri, text, acl in [
@@ -27,7 +36,9 @@ def evaluation(model: FakeLanguageModel | None = None) -> EvaluationService:
         store.store_chunk_embeddings(embedder.space, {chunk_id: embedder.embed([text])[0]})
     ontology = sample_ontology()
     search = SearchService(store, store, FakeGraph(), embedder, ontology)
-    return EvaluationService(search, model or FakeLanguageModel(), ontology)
+    language_model = model or FakeLanguageModel()
+    answering = AnsweringService(search, language_model)
+    return EvaluationService(search, language_model, ontology, answering, judge, usage)
 
 
 def test_retrieval_metrics_pass_their_thresholds() -> None:
@@ -88,3 +99,84 @@ def test_cases_without_expected_documents_are_rejected() -> None:
         parse_suite(
             {"thresholds": {"recall_at_k": 1, "mrr": 1}, "retrieval": [{"question": "?", "expect_documents": []}]}
         )
+
+
+ANSWER_SUITE: dict[str, Any] = {
+    "thresholds": {
+        "k": 2,
+        "recall_at_k": 0,
+        "mrr": 0,
+        "answer_correctness": 0.5,
+        "answer_groundedness": 1.0,
+        "grounded_rate": 1.0,
+    },
+    "retrieval": [
+        {"question": "Ile trwa gwarancja?", "expect_documents": ["gwarancja.md"], "expected_answer": "pięć lat"},
+        {
+            "question": "Plan rozwoju?",
+            "expect_documents": ["plan.md"],
+            "groups": ["management"],
+            "expected_answer": "2030",
+        },
+        {"question": "Bez odpowiedzi wzorcowej?", "expect_documents": ["gwarancja.md"]},
+    ],
+}
+
+
+def test_answers_are_judged_and_gated_with_their_cost() -> None:
+    judge = FakeJudge()
+    usage = UsageMeter()
+    usage.record("before", 1)
+    service = evaluation(judge=judge, usage=usage)
+
+    report = service.run(parse_suite(ANSWER_SUITE), answers=True)
+
+    assert judge.judged == ["Ile trwa gwarancja?", "Plan rozwoju?"]
+    assert report.metrics["answer_correctness"] == 0.5
+    assert (report.metrics["answer_groundedness"], report.metrics["grounded_rate"]) == (1.0, 1.0)
+    assert report.metrics["total_tokens"] == 0.0
+    assert report.usage == {}
+    assert report.passed
+    assert "| Plan rozwoju? | 0.00 | 1.00 | differs |" in report.to_markdown()
+    assert report.to_json()["answers"][0]["correctness"] == 1.0
+
+
+def test_ungrounded_answers_count_as_wrong_without_asking_the_judge() -> None:
+    judge = FakeJudge()
+    model = FakeLanguageModel(draft=AnswerDraft("Zmyślone.", (999,)))
+
+    report = evaluation(model, judge).run(parse_suite(ANSWER_SUITE), answers=True)
+
+    assert judge.judged == []
+    assert report.metrics["grounded_rate"] == 0.0
+    assert "grounded_rate = 0.000 < threshold 1.000" in report.failures
+    assert report.answers[0].reason.startswith("not grounded")
+
+
+def test_answer_evaluation_without_a_judge_or_reference_answers_fails() -> None:
+    no_judge = evaluation().run(parse_suite(ANSWER_SUITE), answers=True)
+    no_reference = evaluation(judge=FakeJudge()).run(
+        parse_suite({"thresholds": {"recall_at_k": 0, "mrr": 0}, "retrieval": [ANSWER_SUITE["retrieval"][2]]}),
+        answers=True,
+    )
+
+    assert no_judge.failures == ["answer evaluation needs a language model and a judge (LLM_PROVIDER=claude)"]
+    assert no_reference.failures == ["answer evaluation needs retrieval cases with expected_answer"]
+
+
+def test_token_budget_and_thresholds_file_gate_the_run() -> None:
+    usage = UsageMeter()
+
+    class CountingJudge(FakeJudge):
+        def judge(self, question: str, expected: str, answer: str, sources: Sequence[SearchHit]) -> Judgement:
+            usage.record("judge", 600, 100)
+            return super().judge(question, expected, answer, sources)
+
+    thresholds = parse_thresholds({"thresholds": {"recall_at_k": 0, "mrr": 0, "max_total_tokens": 1000}})
+    suite = parse_suite(ANSWER_SUITE).model_copy(update={"thresholds": thresholds})
+
+    report = evaluation(judge=CountingJudge(), usage=usage).run(suite, answers=True)
+
+    assert report.usage == {"judge": ModelUsage(2, 1200, 200)}
+    assert report.failures == ["total_tokens = 1400 > limit 1000"]
+    assert "| judge | 2 | 1200 | 200 |" in report.to_markdown()

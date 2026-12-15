@@ -30,7 +30,7 @@ gazetteer extraction. `just up` runs the image (API + worker) with OpenAI embedd
 | Storage | `migrations/` | tables are the truth (documents, chunks, entities, relations, evidence); AGE graph `knowledge` is a projection (`kb graph-rebuild`) |
 | Retrieval | `POST /api/search`, `/api/graph/expand`, `GET /api/graph/paths`, `POST /api/answer` | hybrid search (full-text + vector, RRF), graph neighbourhood with evidence, paths between entities, grounded answers with citations; ACL in every query |
 | Agents | `kb mcp` | MCP server with `search`, `expand_entity`, `path_between`, `answer`, `ontology` tools |
-| Quality | `just check`, `just eval` | lint, types, unit + architecture + integration tests, ontology lint, retrieval/extraction thresholds |
+| Quality | `just check`, `just eval`, `just eval-live` | lint, types, unit + architecture + integration tests, ontology lint, retrieval/extraction thresholds; live eval with the real models: judged answers (correctness, groundedness) and token cost (`eval-live.yml`, weekly) |
 
 Configuration (environment): `DATABASE_URL`, `EMBEDDING_PROVIDER` / `EMBEDDING_SPACE` / `EMBEDDING_MODEL` /
 `EMBEDDING_DIMENSIONS` / `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_SEND_DIMENSIONS` /

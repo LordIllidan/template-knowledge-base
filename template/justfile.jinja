@@ -6,6 +6,7 @@ port := env("PORT", "[[ http_port ]]")
 db_url := "postgresql://kb:kb-local-only@localhost:5432/[[ db_name ]]"
 # Offline defaults for local work: lexical hash embeddings, recorded/gazetteer extraction, dev auth.
 local_env := "DATABASE_URL=" + db_url + " LLM_PROVIDER=${LLM_PROVIDER:-recorded} AUTH_DEV_SUBJECT=${AUTH_DEV_SUBJECT:-dev}"
+live_env := "DATABASE_URL=" + db_url + " LLM_PROVIDER=claude EMBEDDING_PROVIDER=openai EMBEDDING_BASE_URL=https://api.openai.com/v1 EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small} EMBEDDING_SPACE=${EMBEDDING_SPACE:-openai-3-small-1536} EMBEDDING_DIMENSIONS=${EMBEDDING_DIMENSIONS:-1536} EMBEDDING_API_KEY=${OPENAI_API_KEY:?export OPENAI_API_KEY}"
 
 # List recipes
 default:
@@ -47,6 +48,12 @@ mcp:
 # Retrieval/extraction quality against eval/retrieval.yaml on the local database (after `just sync`)
 eval:
     {{local_env}} uv run kb eval
+
+# Live eval: OpenAI embeddings + Claude (extraction, answers, judge) on the local database, thresholds of
+# eval/live.yaml; costs money (OPENAI_API_KEY, ANTHROPIC_API_KEY). Report: eval-report.json
+eval-live: db
+    {{live_env}} uv run kb sync
+    {{live_env}} uv run kb eval --answers --thresholds eval/live.yaml --report eval-report.json ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
 
 # SHACL validation of the stored knowledge graph (ontology/shapes.ttl)
 validate: db

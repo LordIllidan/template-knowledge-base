@@ -12,3 +12,4 @@ mutants/
 .claude/state/
 .env
 .env.*
+eval-report.json

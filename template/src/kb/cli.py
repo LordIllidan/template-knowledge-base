@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from kb.application.evaluation import parse_suite
+from kb.application.evaluation import parse_suite, parse_thresholds
 from kb.bootstrap import build, load_sources
 from kb.infrastructure.db import Database
 from kb.infrastructure.migrations import migrate
@@ -83,9 +83,17 @@ def cmd_eval(args: argparse.Namespace) -> int:
     container = build(_settings())
     try:
         suite = parse_suite(yaml.safe_load(Path(args.file).read_text(encoding="utf-8")))
-        report = container.evaluation.run(suite)
+        if args.thresholds:
+            thresholds = parse_thresholds(yaml.safe_load(Path(args.thresholds).read_text(encoding="utf-8")))
+            suite = suite.model_copy(update={"thresholds": thresholds})
+        report = container.evaluation.run(suite, answers=args.answers)
     finally:
         container.close()
+    if args.report:
+        Path(args.report).write_text(json.dumps(report.to_json(), indent=2, ensure_ascii=False), encoding="utf-8")
+    if args.summary:
+        with Path(args.summary).open("a", encoding="utf-8") as summary:  # GITHUB_STEP_SUMMARY appends
+            summary.write(report.to_markdown())
     print(json.dumps(report.metrics, indent=2))
     for miss in report.misses:
         print(f"miss: {miss}")
@@ -170,6 +178,10 @@ def main(argv: list[str] | None = None) -> int:
     sync.set_defaults(run=cmd_sync)
     evaluate = commands.add_parser("eval", help="retrieval/extraction quality against thresholds")
     evaluate.add_argument("--file", default="eval/retrieval.yaml")
+    evaluate.add_argument("--thresholds", help="thresholds file replacing the suite's (eval/live.yaml)")
+    evaluate.add_argument("--answers", action="store_true", help="also answer and judge (needs LLM_PROVIDER=claude)")
+    evaluate.add_argument("--report", help="write the full report as JSON")
+    evaluate.add_argument("--summary", help="append a Markdown summary (e.g. $GITHUB_STEP_SUMMARY)")
     evaluate.set_defaults(run=cmd_eval)
     onto = commands.add_parser("ontology", help="lint the ontology or validate stored facts with SHACL")
     onto.add_argument("action", choices=["lint", "validate"])

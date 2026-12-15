@@ -33,6 +33,12 @@ plan for consumers. `oasdiff` blocks breaking changes in CI.
 
 ## Quality
 
+Offline CI cannot tell whether answers are good with the real models: `eval-live.yml` runs the same cases
+against them weekly. Every case with `expected_answer` is answered and graded by a judge model
+(`LLM_JUDGE_MODEL`): correctness against the reference, groundedness against the cited sources; an answer
+withheld as ungrounded scores 0. Tokens of every model are counted (`UsageMeter`) and gated by
+`max_total_tokens`. The report (`eval-report.json`, job summary) lists the weakest answers.
+
 Retrieval quality is measured, not argued: `eval/retrieval.yaml` lists questions and the documents that
 answer them (recall@k, MRR) and golden facts for extraction (precision, recall), with thresholds that CI
 enforces. A bug report about a wrong answer becomes an eval case first.

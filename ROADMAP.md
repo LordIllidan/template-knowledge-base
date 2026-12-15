@@ -10,14 +10,14 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 ## Etap 1: jakość wyników (P1)
 
 ### 1.1 Ewaluacja na prawdziwych modelach
-- [ ] `kb eval --live`: ten sam zestaw pytań, ale aktywne `EMBEDDING_*` i `LLM_PROVIDER=claude`.
-- [ ] Ocena odpowiedzi: ugruntowanie (każde zdanie ma cytat), poprawność względem `expected_answer`
+- [x] `kb eval --live`: ten sam zestaw pytań, ale aktywne `EMBEDDING_*` i `LLM_PROVIDER=claude`.
+- [x] Ocena odpowiedzi: ugruntowanie (każde zdanie ma cytat), poprawność względem `expected_answer`
       — sędzia Claude ze structured output **[domyślnie]**, wynik 0..1 na pytanie.
-- [ ] Koszt: tokeny (usage) i liczba wywołań embeddingów na przebieg; raport JSON + podsumowanie Markdown.
-- [ ] Osobne progi `eval/live.yaml` (recall@k, MRR, groundedness, correctness, max koszt).
-- [ ] Workflow `eval-live.yml` w wygenerowanym repo: `workflow_dispatch` + co tydzień, environment `eval`
+- [x] Koszt: tokeny (usage) i liczba wywołań embeddingów na przebieg; raport JSON + podsumowanie Markdown.
+- [x] Osobne progi `eval/live.yaml` (recall@k, MRR, groundedness, correctness, max koszt).
+- [x] Workflow `eval-live.yml` w wygenerowanym repo: `workflow_dispatch` + co tydzień, environment `eval`
       z sekretami `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`; raport jako artefakt i job summary.
-- [ ] Testy: sędzia i licznik kosztów na stubach klientów (bez sieci).
+- [x] Testy: sędzia i licznik kosztów na stubach klientów (bez sieci).
 
 ### 1.2 Reranker
 - [ ] Port `Reranker` (query, hity -> hity z nową kolejnością i score).

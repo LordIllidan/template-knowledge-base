@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 import httpx
 
 from kb.application.ports import EmbeddingSpace
+from kb.application.usage import UsageMeter
 from kb.domain.text import normalize_label
 
 _WORD = re.compile(r"\w+")
@@ -60,6 +61,7 @@ class OpenAICompatibleEmbedder:
         send_dimensions: bool = False,
         max_attempts: int = 5,
         sleep: Callable[[float], None] = time.sleep,
+        usage: UsageMeter | None = None,
     ) -> None:
         self._space = space
         self._client = client or httpx.Client(base_url=base_url.rstrip("/"), timeout=60.0)
@@ -68,6 +70,7 @@ class OpenAICompatibleEmbedder:
         self._send_dimensions = send_dimensions
         self._max_attempts = max_attempts
         self._sleep = sleep
+        self._usage = usage
 
     @property
     def space(self) -> EmbeddingSpace:
@@ -84,7 +87,10 @@ class OpenAICompatibleEmbedder:
         if self._send_dimensions:
             body["dimensions"] = self._space.dimensions
         response = self._post(body)
-        data = sorted(response.json()["data"], key=lambda item: int(item["index"]))
+        payload = response.json()
+        if self._usage is not None:
+            self._usage.record(self._space.model, int((payload.get("usage") or {}).get("prompt_tokens", 0)))
+        data = sorted(payload["data"], key=lambda item: int(item["index"]))
         vectors = [[float(v) for v in item["embedding"]] for item in data]
         if len(vectors) != len(texts):
             raise ValueError(f"embedding endpoint returned {len(vectors)} vectors for {len(texts)} texts")

@@ -9,9 +9,10 @@ from kb.application.answering import AnsweringService
 from kb.application.evaluation import EvaluationService
 from kb.application.extraction import ExtractionService
 from kb.application.ingestion import IngestionService
-from kb.application.ports import Embedder, EmbeddingSpace, LanguageModel
+from kb.application.ports import AnswerJudge, Embedder, EmbeddingSpace, LanguageModel
 from kb.application.search import SearchService
 from kb.application.sources import SourcesConfig, parse_sources
+from kb.application.usage import UsageMeter
 from kb.application.worker import Worker
 from kb.domain.ontology import Ontology
 from kb.infrastructure.clock import SystemClock
@@ -19,7 +20,7 @@ from kb.infrastructure.connectors import FilesystemConnector, GitConnector, Http
 from kb.infrastructure.db import Database
 from kb.infrastructure.embedders import HashEmbedder, OpenAICompatibleEmbedder
 from kb.infrastructure.graph import AgeGraphIndex
-from kb.infrastructure.llm import ClaudeLanguageModel, NoLanguageModel, RecordedLanguageModel
+from kb.infrastructure.llm import ClaudeJudge, ClaudeLanguageModel, NoLanguageModel, RecordedLanguageModel
 from kb.infrastructure.ontology_rdf import load_ontology
 from kb.infrastructure.parsers import DefaultParser
 from kb.infrastructure.postgres import PostgresStore
@@ -31,7 +32,7 @@ def load_sources(path: Path) -> SourcesConfig:
     return parse_sources(yaml.safe_load(path.read_text(encoding="utf-8")) if path.exists() else {})
 
 
-def make_embedder(settings: Settings) -> Embedder:
+def make_embedder(settings: Settings, usage: UsageMeter | None = None) -> Embedder:
     space = EmbeddingSpace(settings.embedding_space, settings.embedding_model, settings.embedding_dimensions)
     if settings.embedding_provider == "openai":
         return OpenAICompatibleEmbedder(
@@ -40,17 +41,22 @@ def make_embedder(settings: Settings) -> Embedder:
             settings.embedding_api_key.get_secret_value(),
             batch_size=settings.embedding_batch_size,
             send_dimensions=settings.embedding_send_dimensions,
+            usage=usage,
         )
     return HashEmbedder(space)
 
 
-def make_language_model(settings: Settings) -> tuple[LanguageModel, str]:
+def make_language_model(settings: Settings, usage: UsageMeter | None = None) -> tuple[LanguageModel, str]:
     if settings.llm_provider == "claude":
-        model = ClaudeLanguageModel(settings.llm_extraction_model, settings.llm_answer_model)
+        model = ClaudeLanguageModel(settings.llm_extraction_model, settings.llm_answer_model, usage=usage)
         return model, settings.llm_extraction_model
     if settings.llm_provider == "recorded":
         return RecordedLanguageModel(settings.llm_recordings_dir), "recorded"
     return NoLanguageModel(), "none"
+
+
+def make_judge(settings: Settings, usage: UsageMeter | None = None) -> AnswerJudge | None:
+    return ClaudeJudge(settings.llm_judge_model, usage=usage) if settings.llm_provider == "claude" else None
 
 
 @dataclass(frozen=True)
@@ -68,13 +74,20 @@ class Container:
     answering: AnsweringService
     evaluation: EvaluationService
     worker: Worker
+    usage: UsageMeter
 
     def close(self) -> None:
         self.database.close()
 
 
-def build(settings: Settings, language_model: tuple[LanguageModel, str] | None = None) -> Container:
-    """Wire everything from settings; `language_model` (model, name) replaces the configured one (tests)."""
+def build(
+    settings: Settings,
+    language_model: tuple[LanguageModel, str] | None = None,
+    judge: AnswerJudge | None = None,
+) -> Container:
+    """Wire everything from settings; `language_model` (model, name) and `judge` replace the configured ones
+    (tests)."""
+    usage = UsageMeter()
     database = Database(settings.database_url)
     database.open(wait=False)
     store = PostgresStore(database)
@@ -82,8 +95,8 @@ def build(settings: Settings, language_model: tuple[LanguageModel, str] | None =
     queue = PostgresJobQueue(database)
     ontology = load_ontology(settings.ontology_dir)
     sources = load_sources(settings.sources_file)
-    embedder = make_embedder(settings)
-    model, model_name = language_model or make_language_model(settings)
+    embedder = make_embedder(settings, usage)
+    model, model_name = language_model or make_language_model(settings, usage)
 
     ingestion = IngestionService(
         store,
@@ -101,7 +114,7 @@ def build(settings: Settings, language_model: tuple[LanguageModel, str] | None =
     extraction = ExtractionService(store, store, graph, model, embedder, ontology, sources, model_name)
     search = SearchService(store, store, graph, embedder, ontology)
     answering = AnsweringService(search, model)
-    evaluation = EvaluationService(search, model, ontology)
+    evaluation = EvaluationService(search, model, ontology, answering, judge or make_judge(settings, usage), usage)
     worker = Worker(queue, store, sources, ingestion, extraction, SystemClock())
     return Container(
         settings,
@@ -117,4 +130,5 @@ def build(settings: Settings, language_model: tuple[LanguageModel, str] | None =
         answering,
         evaluation,
         worker,
+        usage,
     )
