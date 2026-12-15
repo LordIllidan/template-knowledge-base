@@ -12,7 +12,10 @@ RUN uv sync --locked --no-dev --no-editable
 
 # python:3.13-slim-trixie
 FROM python@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
-RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+# Debian security updates released after the base image (e.g. OpenSSL): the vulnerability scan in ci.yml fails
+# on fixable high/critical findings, and pinning package versions would break the build at the next update.
+# hadolint ignore=DL3005
+RUN apt-get update && apt-get -y upgrade --no-install-recommends && rm -rf /var/lib/apt/lists/*     && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
 COPY migrations ./migrations

@@ -39,6 +39,12 @@ if [ "${#touched[@]}" -gt 0 ]; then
   fi
 fi
 
+if [ "${#added[@]}" -gt 0 ] && ! git cat-file -e "$base:justfile" 2>/dev/null; then
+  # The base has no project yet (the first pull request of a new repository): nothing to be red against.
+  echo "ok       [test-first] the base has no project yet: skipped"
+  added=()
+fi
+
 if [ "${#added[@]}" -gt 0 ] && [[ "$approved" != *",characterization,"* ]]; then
   echo "test-first: running ${#added[@]} new test file(s) against the base code (they must fail)"
   worktree="$(mktemp -d)"

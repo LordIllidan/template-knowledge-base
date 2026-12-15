@@ -63,7 +63,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Known vulnerabilities in the locked dependencies (PyPA advisory database)
         run: |
-          uv export --locked --format requirements-txt --no-hashes --no-emit-project > requirements.txt
+          uv export --locked --format requirements-txt --no-emit-project > requirements.txt
           uvx pip-audit --strict --requirement requirements.txt --disable-pip
       - name: Licenses (no strong copyleft in the shipped image)
         run: |

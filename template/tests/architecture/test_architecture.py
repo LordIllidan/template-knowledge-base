@@ -5,7 +5,9 @@ the rule with a human (and the document)."""
 import ast
 import sys
 
-from tests.architecture.support import SRC, Module, modules, top, under
+import yaml
+
+from tests.architecture.support import ROOT, SRC, Module, modules, top, under
 
 STDLIB = set(sys.stdlib_module_names)
 ALL = modules(SRC)
@@ -132,4 +134,17 @@ def test_environment_is_read_only_through_settings() -> None:
         for node in ast.walk(m.tree)
         if isinstance(node, ast.Attribute) and node.attr in {"environ", "getenv"}
     ]
+    assert problems == []
+
+
+def test_project_sast_rules_parse() -> None:
+    """The Opengrep rules (security.yml) are YAML a scanner accepts: a broken file fails the scan of every PR."""
+    problems = []
+    for file in sorted((ROOT / ".opengrep").glob("*.yml")):
+        rules = yaml.safe_load(file.read_text(encoding="utf-8")).get("rules", [])
+        problems += [
+            f"{file.name}: rule without id/message/languages"
+            for r in rules
+            if not {"id", "message", "languages"} <= set(r)
+        ]
     assert problems == []
