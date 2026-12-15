@@ -3,7 +3,7 @@
 
 import os
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from mcp.server import MCPServer
 
@@ -72,9 +72,13 @@ def create_server(container: Container) -> MCPServer:
         ]
 
     @server.tool()
-    def answer(question: str) -> dict[str, Any]:
-        """Answer from the knowledge base with citations; `grounded` is false when the sources do not support it."""
-        result = container.answering.answer(question, principal)
+    def answer(question: str, mode: str = "auto") -> dict[str, Any]:
+        """Answer from the knowledge base with citations; `grounded` is false when the sources do not support it.
+        mode: local (specific questions), global (overviews, from graph community summaries) or auto."""
+        chosen: Literal["local", "global", "auto"] = (
+            "local" if mode == "local" else "global" if mode == "global" else "auto"
+        )
+        result = container.answering.answer(question, principal, chosen)
         return {"answer": result.text, "grounded": result.grounded, "citations": [_hit(h) for h in result.citations]}
 
     @server.tool()

@@ -4,6 +4,7 @@ a retry after a crash repeats work without duplicating facts."""
 import logging
 from datetime import timedelta
 
+from kb.application.communities import CommunityService
 from kb.application.extraction import ExtractionService
 from kb.application.ingestion import EXTRACT_CHUNK, IngestionService
 from kb.application.ports import Clock, DocumentStore, JobQueue
@@ -14,6 +15,7 @@ log = logging.getLogger(__name__)
 
 SYNC_SOURCE = "sync_source"
 FIND_MERGE_CANDIDATES = "find_merge_candidates"
+DETECT_COMMUNITIES = "detect_communities"
 
 
 class Worker:
@@ -27,6 +29,8 @@ class Worker:
         clock: Clock,
         resolution: EntityResolutionService | None = None,
         resolution_minutes: int | None = None,
+        communities: CommunityService | None = None,
+        community_minutes: int | None = None,
     ) -> None:
         self._queue = queue
         self._documents = documents
@@ -36,6 +40,15 @@ class Worker:
         self._clock = clock
         self._resolution = resolution
         self._resolution_minutes = resolution_minutes
+        self._periodic = [
+            (kind, minutes)
+            for kind, service, minutes in [
+                (FIND_MERGE_CANDIDATES, resolution, resolution_minutes),
+                (DETECT_COMMUNITIES, communities, community_minutes),
+            ]
+            if service is not None and minutes is not None
+        ]
+        self._communities = communities
 
     def schedule_due_sources(self) -> list[str]:
         """Queue a sync for every enabled source whose interval has passed since the last queued sync."""
@@ -48,11 +61,11 @@ class Worker:
             if last is None or now - last >= timedelta(minutes=source.schedule_minutes):
                 self._queue.enqueue(SYNC_SOURCE, {"source_id": source.id}, dedupe_key=source.id)
                 due.append(source.id)
-        if self._resolution is not None and self._resolution_minutes is not None:
-            last = self._queue.last_enqueued(FIND_MERGE_CANDIDATES, "all")
-            if last is None or now - last >= timedelta(minutes=self._resolution_minutes):
-                self._queue.enqueue(FIND_MERGE_CANDIDATES, {}, dedupe_key="all")
-                due.append(FIND_MERGE_CANDIDATES)
+        for kind, minutes in self._periodic:
+            last = self._queue.last_enqueued(kind, "all")
+            if last is None or now - last >= timedelta(minutes=minutes):
+                self._queue.enqueue(kind, {}, dedupe_key="all")
+                due.append(kind)
         return due
 
     def backfill(self, limit: int = 500) -> tuple[int, int]:
@@ -76,6 +89,8 @@ class Worker:
                 self._ingestion.sync_source(self._sources.source(str(job.payload["source_id"])))
             elif job.kind == FIND_MERGE_CANDIDATES and self._resolution is not None:
                 self._resolution.find_candidates()
+            elif job.kind == DETECT_COMMUNITIES and self._communities is not None:
+                self._communities.refresh()
             elif job.kind == EXTRACT_CHUNK:
                 self._extraction.extract_chunk(int(job.payload["chunk_id"]), str(job.payload.get("profile", "default")))
             else:

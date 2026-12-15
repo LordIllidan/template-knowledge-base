@@ -11,6 +11,7 @@ from psycopg.rows import TupleRow
 
 from kb.application.ports import ChunkText, EmbeddingSpace, StoredChunk
 from kb.domain.model import (
+    Community,
     EntityView,
     ExtractedEntity,
     ExtractedRelation,
@@ -777,3 +778,60 @@ class PostgresStore:
     def forget_extractions(self, chunk_ids: Sequence[int]) -> None:
         with self._db.transaction() as connection:
             connection.execute("DELETE FROM extraction_run WHERE chunk_id = ANY(%s)", (list(chunk_ids),))
+
+    # --- CommunityStore ---------------------------------------------------------------------------------------
+
+    def evidence_chunks(self, relation_ids: Sequence[int]) -> dict[int, tuple[int, ...]]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT relation_id, array_agg(DISTINCT chunk_id ORDER BY chunk_id) FROM evidence "
+                "WHERE relation_id = ANY(%s) GROUP BY relation_id",
+                (list(relation_ids),),
+            ).fetchall()
+        return {int(r[0]): tuple(int(c) for c in r[1]) for r in rows}
+
+    def has_community(self, level: int, key: str) -> bool:
+        with self._db.transaction() as connection:
+            row = connection.execute("SELECT 1 FROM community WHERE level = %s AND key = %s", (level, key)).fetchone()
+        return row is not None
+
+    def save_community(self, community: Community) -> None:
+        with self._db.transaction() as connection:
+            connection.execute(
+                "INSERT INTO community (level, key, title, summary, entity_ids, relation_ids, proofs) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (level, key) DO NOTHING",
+                (
+                    community.level,
+                    community.key,
+                    community.title,
+                    community.summary,
+                    list(community.entity_ids),
+                    list(community.relation_ids),
+                    json.dumps([list(p) for p in community.proofs]),
+                ),
+            )
+
+    def delete_communities_except(self, level: int, keys: Sequence[str]) -> None:
+        with self._db.transaction() as connection:
+            connection.execute("DELETE FROM community WHERE level = %s AND NOT key = ANY(%s)", (level, list(keys)))
+
+    def communities(self, level: int) -> list[Community]:
+        with self._db.transaction() as connection:
+            rows = connection.execute(
+                "SELECT id, level, key, title, summary, entity_ids, relation_ids, proofs FROM community "
+                "WHERE level = %s ORDER BY id",
+                (level,),
+            ).fetchall()
+        return [
+            Community(
+                int(r[0]),
+                int(r[1]),
+                str(r[2]),
+                str(r[3]),
+                str(r[4]),
+                tuple(int(i) for i in r[5]),
+                tuple(int(i) for i in r[6]),
+                tuple(tuple(int(c) for c in proof) for proof in r[7]),
+            )
+            for r in rows
+        ]

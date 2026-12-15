@@ -66,11 +66,12 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
       tekstowe dotyczy dokumentów, nie faktów, więc bez `as_of`).
 
 ### 2.4 Pytania globalne (społeczności grafu)
-- [ ] Wykrywanie społeczności: Leiden/Louvain na grafie relacji (`networkx` **[domyślnie]**), job workera
+- [x] Wykrywanie społeczności: Leiden/Louvain na grafie relacji (`networkx` **[domyślnie]**), job workera
       po zmianach grafu, hierarchia 2 poziomów.
-- [ ] Streszczenia społeczności przez LLM (z dowodami), tabela `community` + embedding.
-- [ ] `/api/answer` `mode: global` (map-reduce po streszczeniach), `mode: auto` wybiera tryb.
-- [ ] Eval: pytania globalne w zestawie.
+- [x] Streszczenia społeczności przez LLM (z dowodami per fakt), tabela `community`; dobór społeczności do
+      pytania po słowach i rozmiarze (embedding streszczeń: później, jeśli dobór okaże się za słaby).
+- [x] `/api/answer` `mode: global` (top 12 streszczeń w jednym kroku), `mode: auto` wybiera tryb.
+- [x] Test end-to-end pytania globalnego na korpusie (eval live: dopisać pytania z `expected_answer`).
 
 ## Etap 3: produkcja (P3)
 
@@ -121,6 +122,6 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 | Etap | Gałąź | PR | Stan |
 |---|---|---|---|
 | 1 | `feat/roadmap-1-quality` | #3 | gotowe, CI |
-| 2 | `feat/roadmap-2-graph` | — | w toku |
+| 2 | `feat/roadmap-2-graph` | #4 | gotowe, CI |
 | 3 | `feat/roadmap-3-production` | — | — |
 | 4 | `feat/roadmap-4-extensions` | — | — |

@@ -10,6 +10,7 @@ from kb.application.ports import EmbeddingSpace, RawDocument
 from kb.domain.model import EntityView, ParsedDocument, Principal, RelationView
 from kb.domain.ontology import local_name
 from kb.domain.text import TextChunk
+from kb.infrastructure.communities import LouvainDetector
 from kb.infrastructure.db import Database
 from kb.infrastructure.embedders import HashEmbedder
 from kb.infrastructure.migrations import migrate
@@ -179,3 +180,15 @@ def test_ontology_migration_moves_and_retires_stored_facts(database: Database) -
     assert store.delete_missing_documents("onto", set()) == 1
     assert set(store.prune_orphans()[1]) >= {a, existing}
     database.close()
+
+
+def test_louvain_detector_is_deterministic_and_returns_levels() -> None:
+    clique = [(1, 2), (2, 3), (1, 3)]
+    other = [(10, 11), (11, 12), (10, 12)]
+    detector = LouvainDetector()
+
+    levels = detector.detect([*clique, *other, (3, 10), (5, 5)])
+
+    assert levels == detector.detect([*clique, *other, (3, 10), (5, 5)])
+    assert {frozenset(c) for c in levels[0]} == {frozenset({1, 2, 3}), frozenset({10, 11, 12})}
+    assert detector.detect([]) == []

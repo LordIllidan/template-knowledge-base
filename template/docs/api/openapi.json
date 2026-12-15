@@ -22,6 +22,17 @@
       "AnswerRequest": {
         "additionalProperties": false,
         "properties": {
+          "mode": {
+            "default": "auto",
+            "description": "local: passages and facts around the question; global: summaries of graph communities (overview questions); auto: global for overview questions, local otherwise",
+            "enum": [
+              "local",
+              "global",
+              "auto"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
           "question": {
             "maxLength": 2000,
             "minLength": 1,

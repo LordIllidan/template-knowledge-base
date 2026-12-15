@@ -126,3 +126,16 @@ def test_entity_merge_rewires_tables_aliases_and_graph(kb: Container) -> None:
     assert relation in kb.graph.neighbourhood([target], 1, [])
     relations, entities = store.prune_orphans()  # no evidence: the test's facts go away
     kb.graph.delete(relations, entities)
+
+
+def test_global_answers_come_from_visible_community_summaries(kb: Container) -> None:
+    report = kb.communities.refresh()
+    public = {c.id for c in kb.communities.visible(EVERYONE)}
+    everything = {c.id for c in kb.communities.visible(MANAGER)}
+
+    answer = kb.answering.answer("Jakie są główne obszary działalności firmy?", MANAGER, "auto")
+
+    assert report.communities >= 1
+    assert public <= everything
+    assert answer.grounded
+    assert all(c.document_uri.startswith("community:") for c in answer.citations)

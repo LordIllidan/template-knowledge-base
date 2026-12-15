@@ -160,3 +160,22 @@ class RejectedFact:
     reason: str
     fact: Extraction
     status: str = "open"
+
+
+@dataclass(frozen=True, slots=True)
+class Community:
+    """Densely connected entities (one detection level) with a summary of their facts. `proofs[i]` are the
+    chunks proving `relation_ids[i]`: the summary may be shown only to callers who can read at least one proof
+    of every fact (it may mention any of them)."""
+
+    id: int
+    level: int
+    key: str
+    title: str
+    summary: str
+    entity_ids: tuple[int, ...]
+    relation_ids: tuple[int, ...]
+    proofs: tuple[tuple[int, ...], ...]
+
+    def readable_with(self, chunk_ids: set[int]) -> bool:
+        return all(any(c in chunk_ids for c in proof) for proof in self.proofs)

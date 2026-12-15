@@ -19,9 +19,11 @@ from kb.domain.model import SearchHit
 from kb.infrastructure.connectors import FilesystemConnector, HttpConnector
 from kb.infrastructure.embedders import OpenAICompatibleEmbedder
 from kb.infrastructure.llm import (
+    ClaudeCommunitySummarizer,
     ClaudeContextualizer,
     ClaudeJudge,
     ClaudeLanguageModel,
+    FactListSummarizer,
     NoLanguageModel,
     RecordedLanguageModel,
     TitleContextualizer,
@@ -248,6 +250,7 @@ def test_cli_checks_ontology_runs_eval_and_rebuilds_the_graph(
     assert main(["ontology", "fingerprint"]) == 0
     assert main(["ontology", "migrate"]) == 0
     assert main(["ontology", "diff"]) == 0
+    assert main(["communities"]) == 0
     assert main(["entities", "find"]) == 0
     assert main(["entities", "list", "--status", "rejected"]) == 0
     assert "new candidates:" in capsys.readouterr().out
@@ -335,3 +338,13 @@ def test_claude_contextualizer_caches_the_document_prefix() -> None:
     assert contextualizer.version == "claude:claude-haiku-5-5:v1"
     assert ClaudeContextualizer("m", stub_client("x", "refusal")).contexts("t", "d", ["c"]) == [""]
     assert TitleContextualizer().contexts("Gwarancja", "d", ["a"]) == ["Dokument: Gwarancja"]
+
+
+def test_community_summarizers_give_a_title_and_a_summary() -> None:
+    client = stub_client(json.dumps({"title": "Nordwind i pompy", "summary": "Nordwind produkuje pompy."}))
+    summarizer = ClaudeCommunitySummarizer("claude-haiku-5-5", client)
+
+    assert summarizer.summarize(["Nordwind — produkuje — Aura 12"]) == ("Nordwind i pompy", "Nordwind produkuje pompy.")
+    assert "<facts>" in client.messages.requests[0]["messages"][0]["content"]
+    assert summarizer.version == "claude:claude-haiku-5-5:v1"
+    assert FactListSummarizer().summarize(["A — x — B", "A — y — C"]) == ("A, B, C", "A — x — B. A — y — C.")

@@ -7,6 +7,7 @@ from datetime import date, datetime
 from typing import Any, Protocol
 
 from kb.domain.model import (
+    Community,
     EntityView,
     Extraction,
     Judgement,
@@ -176,6 +177,35 @@ class OntologyStore(Protocol):
     def forget_extractions(self, chunk_ids: Sequence[int]) -> None:
         """Mark chunks as not extracted, so the worker's backfill extracts them again."""
         ...
+
+
+class CommunityDetector(Protocol):
+    def detect(self, edges: Sequence[tuple[int, int]]) -> list[list[set[int]]]:
+        """Communities of entity ids per level, finest first (at most a few levels)."""
+        ...
+
+
+class CommunitySummarizer(Protocol):
+    @property
+    def version(self) -> str: ...
+
+    def summarize(self, facts: Sequence[str]) -> tuple[str, str]:
+        """(title, summary) of a community described by its facts ("subject — relation — object")."""
+        ...
+
+
+class CommunityStore(Protocol):
+    def all_relations(self) -> list[RelationView]: ...
+
+    def evidence_chunks(self, relation_ids: Sequence[int]) -> dict[int, tuple[int, ...]]: ...
+
+    def has_community(self, level: int, key: str) -> bool: ...
+
+    def save_community(self, community: Community) -> None: ...
+
+    def delete_communities_except(self, level: int, keys: Sequence[str]) -> None: ...
+
+    def communities(self, level: int) -> list[Community]: ...
 
 
 class CurationStore(Protocol):

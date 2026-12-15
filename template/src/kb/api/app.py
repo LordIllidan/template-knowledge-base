@@ -90,7 +90,7 @@ def create_app(container: Container, authenticator: Authenticator | None = None)
     @app.post("/api/answer", tags=["answer"])
     def answer(body: schemas.AnswerRequest, principal: reader) -> schemas.AnswerResponse:
         """Answer grounded in the knowledge base; `grounded` is false when no cited source supports it."""
-        return schemas.AnswerResponse.of(container.answering.answer(body.question, principal))
+        return schemas.AnswerResponse.of(container.answering.answer(body.question, principal, body.mode))
 
     @app.get("/api/ontology", tags=["ontology"])
     def ontology(_: reader) -> schemas.OntologyResponse:

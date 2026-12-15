@@ -10,6 +10,7 @@ from typing import Any
 
 from kb.application.ports import AnswerDraft, ChunkText, EmbeddingSpace, Job, RawDocument, StoredChunk
 from kb.domain.model import (
+    Community,
     EntityView,
     ExtractedEntity,
     ExtractedRelation,
@@ -223,6 +224,7 @@ class InMemoryKnowledgeBase:
         self.merge_log: list[tuple[int, int, str]] = []
         self.curation_log: list[tuple[str, str, str]] = []
         self.snapshots: list[OntologySnapshot] = []
+        self.saved_communities: dict[int, Community] = {}
         self.forgotten: list[int] = []
         self.rejected: dict[int, RejectedFact] = {}
         self.runs: set[tuple[int, str]] = set()
@@ -367,6 +369,31 @@ class InMemoryKnowledgeBase:
         for r in rejections:
             fact_id = self._next()
             self.rejected[fact_id] = RejectedFact(fact_id, chunk_id, r.item, r.reason, r.fact)
+
+    # CommunityStore
+    def all_relations(self) -> list[RelationView]:
+        return list(self.relations.values())
+
+    def evidence_chunks(self, relation_ids: Sequence[int]) -> dict[int, tuple[int, ...]]:
+        found: dict[int, set[int]] = {}
+        for e in self.evidence:
+            if e.relation_id is not None and e.relation_id in relation_ids:
+                found.setdefault(e.relation_id, set()).add(e.chunk_id)
+        return {i: tuple(sorted(c)) for i, c in found.items()}
+
+    def has_community(self, level: int, key: str) -> bool:
+        return any((c.level, c.key) == (level, key) for c in self.saved_communities.values())
+
+    def save_community(self, community: Community) -> None:
+        if not self.has_community(community.level, community.key):
+            community_id = self._next()
+            self.saved_communities[community_id] = replace(community, id=community_id)
+
+    def delete_communities_except(self, level: int, keys: Sequence[str]) -> None:
+        self.saved_communities = {i: c for i, c in self.saved_communities.items() if c.level != level or c.key in keys}
+
+    def communities(self, level: int) -> list[Community]:
+        return [c for c in self.saved_communities.values() if c.level == level]
 
     # OntologyStore
     def latest_snapshot(self) -> OntologySnapshot | None:
@@ -703,3 +730,15 @@ def extraction(entities: Sequence[tuple[str, str]], relations: Sequence[tuple[st
         tuple(ExtractedEntity(name, f"{NS}{cls}") for name, cls in entities),
         tuple(ExtractedRelation(s, f"{NS}{rel}", o) for s, rel, o in relations),
     )
+
+
+class ComponentDetector:
+    """Connected components as the only level (communities without Louvain)."""
+
+    def detect(self, edges: Sequence[tuple[int, int]]) -> list[list[set[int]]]:
+        groups: list[set[int]] = []
+        for a, b in edges:
+            joined = [g for g in groups if a in g or b in g]
+            merged = {a, b}.union(*joined)
+            groups = [g for g in groups if g not in joined] + [merged]
+        return [sorted(groups, key=min)] if groups else []

@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 
 from kb.application.answering import AnsweringService
+from kb.application.communities import CommunityService
 from kb.application.curation import CurationService
 from kb.application.evaluation import EvaluationService
 from kb.application.extraction import ExtractionService
@@ -14,6 +15,7 @@ from kb.application.ontology_versions import OntologyVersionService
 from kb.application.ports import (
     AnswerJudge,
     ChunkContextualizer,
+    CommunitySummarizer,
     Embedder,
     EmbeddingSpace,
     LanguageModel,
@@ -26,14 +28,17 @@ from kb.application.usage import UsageMeter
 from kb.application.worker import Worker
 from kb.domain.ontology import Ontology
 from kb.infrastructure.clock import SystemClock
+from kb.infrastructure.communities import LouvainDetector
 from kb.infrastructure.connectors import FilesystemConnector, GitConnector, HttpConnector
 from kb.infrastructure.db import Database
 from kb.infrastructure.embedders import HashEmbedder, OpenAICompatibleEmbedder
 from kb.infrastructure.graph import AgeGraphIndex
 from kb.infrastructure.llm import (
+    ClaudeCommunitySummarizer,
     ClaudeContextualizer,
     ClaudeJudge,
     ClaudeLanguageModel,
+    FactListSummarizer,
     NoLanguageModel,
     RecordedLanguageModel,
     TitleContextualizer,
@@ -79,6 +84,12 @@ def make_contextualizer(settings: Settings, usage: UsageMeter | None = None) -> 
     return TitleContextualizer()
 
 
+def make_summarizer(settings: Settings, usage: UsageMeter | None = None) -> CommunitySummarizer:
+    if settings.llm_provider == "claude":
+        return ClaudeCommunitySummarizer(settings.llm_context_model, usage=usage)
+    return FactListSummarizer()
+
+
 def make_reranker(settings: Settings, usage: UsageMeter | None = None) -> Reranker | None:
     if settings.rerank_provider == "claude":
         return ClaudeReranker(settings.rerank_model, usage=usage)
@@ -116,6 +127,7 @@ class Container:
     resolution: EntityResolutionService
     curation: CurationService
     ontology_versions: OntologyVersionService
+    communities: CommunityService
 
     def close(self) -> None:
         self.database.close()
@@ -157,7 +169,16 @@ def build(
     search = SearchService(
         store, store, graph, embedder, ontology, make_reranker(settings, usage), settings.rerank_candidates
     )
-    answering = AnsweringService(search, model)
+    communities = CommunityService(
+        store,
+        store,
+        store,
+        LouvainDetector(),
+        make_summarizer(settings, usage),
+        ontology,
+        settings.community_min_size,
+    )
+    answering = AnsweringService(search, model, communities)
     evaluation = EvaluationService(search, model, ontology, answering, judge or make_judge(settings, usage), usage)
     resolution = EntityResolutionService(
         store,
@@ -177,6 +198,8 @@ def build(
         SystemClock(),
         resolution,
         settings.entity_resolution_minutes,
+        communities,
+        settings.community_minutes,
     )
     return Container(
         settings,
@@ -196,4 +219,5 @@ def build(
         resolution,
         CurationService(store, extraction, resolution, ontology),
         OntologyVersionService(store, store, graph, ontology),
+        communities,
     )

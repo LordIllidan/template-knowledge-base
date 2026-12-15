@@ -1,6 +1,7 @@
 """Request and response bodies of the HTTP API (the contract in docs/api/openapi.json)."""
 
 from datetime import date
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -28,6 +29,11 @@ class ExpandRequest(_Body):
 
 class AnswerRequest(_Body):
     question: str = Field(min_length=1, max_length=2000)
+    mode: Literal["local", "global", "auto"] = Field(
+        default="auto",
+        description="local: passages and facts around the question; global: summaries of graph communities "
+        "(overview questions); auto: global for overview questions, local otherwise",
+    )
 
 
 class Hit(BaseModel):

@@ -191,6 +191,15 @@ def _print_status(status: OntologyStatus) -> int:
     return 0 if status.up_to_date else 1
 
 
+def cmd_communities(_: argparse.Namespace) -> int:
+    container = build(_settings())
+    try:
+        print(container.communities.refresh())
+    finally:
+        container.close()
+    return 0
+
+
 def cmd_graph_rebuild(_: argparse.Namespace) -> int:
     container = build(_settings())
     try:
@@ -265,6 +274,9 @@ def main(argv: list[str] | None = None) -> int:
     onto.add_argument("--dir", default="ontology")
     onto.add_argument("--sources", default="sources.yaml")
     onto.set_defaults(run=cmd_ontology)
+    commands.add_parser("communities", help="detect and summarize graph communities now").set_defaults(
+        run=cmd_communities
+    )
     commands.add_parser("graph-rebuild", help="recreate the AGE projection from the tables").set_defaults(
         run=cmd_graph_rebuild
     )
