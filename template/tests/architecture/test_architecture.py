@@ -51,6 +51,7 @@ def test_infrastructure_does_not_depend_on_delivery() -> None:
         "openpyxl",
         "dulwich",
         "networkx",
+        "opentelemetry",
     }
     assert violations("kb.infrastructure", allowed, ("kb.domain", "kb.application", "kb.infrastructure")) == []
 
@@ -73,6 +74,7 @@ def test_each_external_system_has_one_adapter() -> None:
         "openpyxl": {"kb.infrastructure.parsers"},
         "dulwich": {"kb.infrastructure.connectors"},
         "networkx": {"kb.infrastructure.communities"},
+        "opentelemetry": {"kb.infrastructure.telemetry"},
         "httpx": {"kb.infrastructure.connectors", "kb.infrastructure.embedders", "kb.infrastructure.rerankers"},
         "psycopg": {
             "kb.infrastructure.db",

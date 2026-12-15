@@ -716,6 +716,9 @@ class FakeQueue:
     def fail(self, job_id: int, error: str) -> None:
         self.jobs[job_id - 1].update(status="failed", error=error)
 
+    def stats(self) -> tuple[int, float]:
+        return len([j for j in self.jobs if j["status"] == "queued"]), 0.0
+
     def last_enqueued(self, kind: str, dedupe_key: str) -> datetime | None:
         times = [j["at"] for j in self.jobs if (j["kind"], j["key"]) == (kind, dedupe_key)]
         return max(times) if times else None

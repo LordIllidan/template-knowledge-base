@@ -71,6 +71,10 @@ class Settings(BaseSettings):
     community_minutes: int | None = Field(default=60, ge=1)
     community_min_size: int = Field(default=3, ge=2)
 
+    # OpenTelemetry: traces and metrics over OTLP/HTTP to this endpoint (empty = not exported).
+    otel_exporter_otlp_endpoint: str = ""
+    otel_service_name: str = "knowledge-base"
+
     # Authentication: JWT bearer tokens from an OIDC issuer (JWKS). Groups claim drives document ACLs.
     auth_issuer: str = ""
     auth_audience: str = ""
@@ -81,3 +85,12 @@ class Settings(BaseSettings):
     auth_dev_subject: str = ""
 
     worker_poll_seconds: float = Field(default=2.0, gt=0)
+
+
+class LoggingSettings(BaseSettings):
+    """Read by every command, including those that need no database (LOG_LEVEL, LOG_FORMAT text | json)."""
+
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", frozen=True)
+
+    log_level: str = "INFO"
+    log_format: Literal["text", "json"] = "text"

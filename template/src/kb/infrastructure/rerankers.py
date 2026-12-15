@@ -14,7 +14,7 @@ import anthropic
 import httpx
 
 from kb.application.usage import UsageMeter
-from kb.infrastructure.llm import record_usage, response_json
+from kb.infrastructure.llm import call_model, response_json
 
 MAX_PASSAGE_CHARS = 1500
 _RETRYABLE = {408, 429, 500, 502, 503, 504}
@@ -103,14 +103,16 @@ class ClaudeReranker:
             "required": ["scores"],
             "additionalProperties": False,
         }
-        response = self._client.messages.create(
+        response = call_model(
+            self._client,
+            "rerank",
+            self._usage,
             model=self._model,
             max_tokens=8000,
             system=RERANK_SYSTEM,
             messages=[{"role": "user", "content": f"{numbered}\n\n<query>{query}</query>"}],
             output_config={"format": {"type": "json_schema", "schema": schema}},
         )
-        record_usage(self._usage, self._model, response)
         result = [0.0] * len(passages)
         for item in response_json(response)["scores"]:
             index = int(item["id"])

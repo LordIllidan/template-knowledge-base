@@ -38,6 +38,9 @@ services:
       GIT_TOKEN: ${GIT_TOKEN:-}
       # Local only: every request is this user with all scopes. Deployments set AUTH_ISSUER instead.
       AUTH_DEV_SUBJECT: local-developer
+      LOG_FORMAT: json
+      OTEL_SERVICE_NAME: [[ project_name ]]
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
     volumes:
       - ./sources.yaml:/app/sources.yaml:ro
       - ./eval/corpus:/app/eval/corpus:ro

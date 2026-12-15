@@ -76,10 +76,10 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 ## Etap 3: produkcja (P3)
 
 ### 3.1 Obserwowalność
-- [ ] OpenTelemetry: trace'y FastAPI, psycopg, httpx, wywołań LLM (spany z modelem i tokenami).
-- [ ] Metryki: opóźnienie synchronizacji per źródło, długość kolejki i wiek najstarszego zadania,
-      tokeny i koszt LLM, czas wyszukiwania; eksport OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT`).
-- [ ] Logi JSON z trace id; testy jak w dotnet-api (własny trace id, oczekiwany span).
+- [x] OpenTelemetry: trace'y FastAPI, psycopg, httpx, wywołań LLM (spany z modelem i tokenami).
+- [x] Metryki: długość kolejki i wiek najstarszego zadania (opóźnienie zasilania), tokeny per model, czas
+      żądań API (w tym wyszukiwania); eksport OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT`).
+- [x] Logi JSON z trace id; testy na eksporterach w pamięci (spany API, SQL, LLM, metryki, logi).
 
 ### 3.2 Ochrona API
 - [ ] Limity per subject i endpoint (token bucket w PostgreSQL: działa przy wielu instancjach);

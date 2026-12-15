@@ -11,12 +11,30 @@ import yaml
 
 from kb.application.evaluation import parse_suite, parse_thresholds
 from kb.application.ontology_versions import OntologyStatus
-from kb.bootstrap import build, load_sources
+from kb.bootstrap import Container, build, load_sources
 from kb.domain.ontology_versions import fingerprint
+from kb.infrastructure import telemetry
 from kb.infrastructure.db import Database
 from kb.infrastructure.migrations import migrate
 from kb.infrastructure.ontology_rdf import knowledge_graph, load_ontology, shacl_report
-from kb.infrastructure.settings import Settings
+from kb.infrastructure.settings import LoggingSettings, Settings
+from kb.infrastructure.telemetry import JsonFormatter
+
+
+def configure_logging(settings: LoggingSettings) -> None:
+    handler = logging.StreamHandler(sys.stderr)
+    if settings.log_format == "json":
+        handler.setFormatter(JsonFormatter())
+    else:
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+    logging.basicConfig(level=settings.log_level.upper(), handlers=[handler], force=True)
+
+
+def _telemetry(container: Container) -> None:
+    """Traces and metrics of long-running processes (serve, worker, mcp) when an OTLP endpoint is set."""
+    settings = container.settings
+    if telemetry.configure(settings.otel_service_name, settings.otel_exporter_otlp_endpoint):
+        telemetry.register_metrics(container.usage, container.queue.stats)
 
 
 def _settings() -> Settings:
@@ -42,8 +60,11 @@ def cmd_serve(_: argparse.Namespace) -> int:
 
     settings = _settings()
     container = build(settings)
+    _telemetry(container)
+    app = create_app(container)
+    telemetry.instrument_app(app)
     try:
-        uvicorn.run(create_app(container), host="0.0.0.0", port=settings.port, log_level=settings.log_level.lower())  # noqa: S104
+        uvicorn.run(app, host="0.0.0.0", port=settings.port, log_level=settings.log_level.lower())  # noqa: S104
     finally:
         container.close()
     return 0
@@ -51,6 +72,7 @@ def cmd_serve(_: argparse.Namespace) -> int:
 
 def cmd_worker(args: argparse.Namespace) -> int:
     container = build(_settings())
+    _telemetry(container)
     try:
         while True:
             container.worker.schedule_due_sources()
@@ -216,7 +238,6 @@ def cmd_openapi(args: argparse.Namespace) -> int:
 
     from kb.api.app import create_app
     from kb.api.auth import Authenticator
-    from kb.bootstrap import Container
 
     offline = Settings(database_url="postgresql://unused")
     app = create_app(cast(Container, None), Authenticator(offline))
@@ -234,6 +255,7 @@ def cmd_mcp(_: argparse.Namespace) -> int:
     from kb.mcp_server.server import create_server
 
     container = build(_settings())
+    _telemetry(container)
     try:
         create_server(container).run("stdio")
     finally:
@@ -286,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("mcp", help="run the MCP server on stdio").set_defaults(run=cmd_mcp)
 
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", stream=sys.stderr)
+    configure_logging(LoggingSettings())
     result: int = args.run(args)
     return result
 

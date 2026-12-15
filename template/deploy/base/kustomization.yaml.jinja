@@ -19,6 +19,10 @@ configMapGenerator:
   - name: settings
     literals:
       - LOG_LEVEL=INFO
+      - LOG_FORMAT=json
+      - OTEL_SERVICE_NAME=[[ project_name ]]
+      # OpenTelemetry Collector (traces + metrics over OTLP/HTTP); empty = not exported. Overlays set it.
+      - OTEL_EXPORTER_OTLP_ENDPOINT=
       - EMBEDDING_PROVIDER=openai
       - EMBEDDING_BASE_URL=https://api.openai.com/v1
       - EMBEDDING_MODEL=text-embedding-3-small
