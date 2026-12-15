@@ -46,6 +46,10 @@ def test_infrastructure_does_not_depend_on_delivery() -> None:
         "rdflib",
         "pyshacl",
         "pypdf",
+        "docx",
+        "pptx",
+        "openpyxl",
+        "dulwich",
     }
     assert violations("kb.infrastructure", allowed, ("kb.domain", "kb.application", "kb.infrastructure")) == []
 
@@ -63,6 +67,10 @@ def test_each_external_system_has_one_adapter() -> None:
         "rdflib": {"kb.infrastructure.ontology_rdf"},
         "pyshacl": {"kb.infrastructure.ontology_rdf"},
         "pypdf": {"kb.infrastructure.parsers"},
+        "docx": {"kb.infrastructure.parsers"},
+        "pptx": {"kb.infrastructure.parsers"},
+        "openpyxl": {"kb.infrastructure.parsers"},
+        "dulwich": {"kb.infrastructure.connectors"},
         "httpx": {"kb.infrastructure.connectors", "kb.infrastructure.embedders"},
         "psycopg": {
             "kb.infrastructure.db",

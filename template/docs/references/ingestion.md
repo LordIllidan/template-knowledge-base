@@ -5,13 +5,47 @@
 | Field | Meaning |
 |---|---|
 | `id` | stable identifier (kebab-case); documents are unique per source and URI |
-| `connector` | `filesystem` (`path` under `INGEST_ROOT`, `glob`) or `http` (`urls`); add more in `infrastructure/connectors.py` |
+| `connector` | `filesystem` (`path` under `INGEST_ROOT`, `glob`), `http` (`urls`) or `git` (`url`, `ref`, `path`, `glob`); options are validated per connector; add more in `infrastructure/connectors.py` |
 | `schedule_minutes` | the worker queues a sync when this much time passed since the last one (none = manual) |
 | `chunking` | `max_chars`, `overlap_chars`; chunks follow Markdown headings and keep the heading path |
 | `extraction_profile` | subset of the ontology for this source (`extraction_profiles`), or `enabled: false` |
 | `acl` | groups that may see the documents; empty = everyone with `kb.read` |
 
 The file is validated at startup and by `just ontology` (profiles against the ontology).
+
+## Connectors and formats
+
+| Connector | Reads | Boundary | Credentials |
+|---|---|---|---|
+| `filesystem` | files under `path` matching `glob` (default `**/*.md`) | `INGEST_ROOT`; symlinks skipped | none |
+| `http` | the listed `urls` | http(s) only, no redirects | none |
+| `git` | files of `ref` (branch or tag) under `path` matching `glob` | https only; shallow bare clone per sync into a temporary directory, blobs read from the commit (no checkout: no symlinks, submodules or line-ending conversion) | `GIT_TOKEN` (+ `GIT_USERNAME`, default `x-access-token` for GitHub; `oauth2` for GitLab) as HTTP basic auth, read-only |
+
+Every file is converted to Markdown before chunking (`infrastructure/parsers.py`), by media type from the
+file extension (`media_type_of`) or the HTTP `Content-Type`:
+
+| Format | Becomes |
+|---|---|
+| Markdown, text | as is |
+| HTML | headings, paragraphs, lists; scripts, navigation and footers dropped |
+| PDF | text layer, `## Strona N` per page (scans need OCR: plug in a converter such as docling behind `Parser`) |
+| Word `.docx` | headings (`Title`, `Heading N`), paragraphs, lists, tables as Markdown tables, in document order |
+| PowerPoint `.pptx` | `## Slajd N: title` per slide, text boxes, tables, speaker notes |
+| Excel `.xlsx` | `## Arkusz name` per sheet as a Markdown table (cell values, first row as header), first 2000 rows |
+
+Files above 20 MB are skipped.
+
+## Embeddings
+
+| Provider | Settings | Use |
+|---|---|---|
+| `hash` (default) | `EMBEDDING_SPACE=hash-256` | development, CI, eval baselines: deterministic, lexical only |
+| `openai` | `EMBEDDING_BASE_URL=https://api.openai.com/v1`, `EMBEDDING_MODEL=text-embedding-3-small`, `EMBEDDING_DIMENSIONS=1536`, `EMBEDDING_SPACE=openai-3-small-1536`, `EMBEDDING_API_KEY` | production default (`compose.yaml`, profile `app`); any OpenAI-compatible endpoint (Azure OpenAI, Ollama, vLLM, TEI) |
+
+Requests go in batches of `EMBEDDING_BATCH_SIZE` (default 128); rate limits (429) and server errors are
+retried with exponential backoff, honouring `Retry-After`. `EMBEDDING_SEND_DIMENSIONS=true` asks
+`text-embedding-3-*` for shorter vectors (e.g. 512): smaller index, a little less recall; it is a new
+embedding space. Every vector's dimension is checked against the space.
 
 ## Update semantics
 

@@ -21,13 +21,22 @@ class Settings(BaseSettings):
     migrations_dir: Path = Path("migrations")
 
     # Embeddings: "hash" is a deterministic local model for development and CI (lexical similarity only);
-    # "openai" is any OpenAI-compatible /v1/embeddings endpoint (OpenAI, Ollama, vLLM, TEI, Azure).
+    # "openai" is any OpenAI-compatible /v1/embeddings endpoint: OpenAI (production default in compose.yaml,
+    # e.g. text-embedding-3-small, 1536 dimensions), Azure OpenAI, Ollama, vLLM, TEI.
     embedding_provider: Literal["hash", "openai"] = "hash"
     embedding_space: str = "hash-256"
     embedding_model: str = "hash"
     embedding_dimensions: int = Field(default=256, ge=1, le=4000)
     embedding_base_url: str = "http://localhost:11434/v1"
     embedding_api_key: SecretStr = SecretStr("")
+    # OpenAI text-embedding-3-*: request vectors of embedding_dimensions (shorter vectors, smaller index).
+    embedding_send_dimensions: bool = False
+    embedding_batch_size: int = Field(default=128, ge=1, le=2048)
+
+    # Git sources: token for private repositories over https (basic auth), e.g. a fine-grained read-only
+    # GitHub token (username x-access-token) or a GitLab deploy token (username oauth2 or the token name).
+    git_username: str = "x-access-token"
+    git_token: SecretStr = SecretStr("")
 
     # Language model for extraction and answers: "claude" (Anthropic API, credentials from the standard
     # ANTHROPIC_* variables), "recorded" (eval/recordings, deterministic, for CI) or "none" (search only).

@@ -15,7 +15,7 @@ from kb.application.sources import SourcesConfig, parse_sources
 from kb.application.worker import Worker
 from kb.domain.ontology import Ontology
 from kb.infrastructure.clock import SystemClock
-from kb.infrastructure.connectors import FilesystemConnector, HttpConnector
+from kb.infrastructure.connectors import FilesystemConnector, GitConnector, HttpConnector
 from kb.infrastructure.db import Database
 from kb.infrastructure.embedders import HashEmbedder, OpenAICompatibleEmbedder
 from kb.infrastructure.graph import AgeGraphIndex
@@ -35,7 +35,11 @@ def make_embedder(settings: Settings) -> Embedder:
     space = EmbeddingSpace(settings.embedding_space, settings.embedding_model, settings.embedding_dimensions)
     if settings.embedding_provider == "openai":
         return OpenAICompatibleEmbedder(
-            space, settings.embedding_base_url, settings.embedding_api_key.get_secret_value()
+            space,
+            settings.embedding_base_url,
+            settings.embedding_api_key.get_secret_value(),
+            batch_size=settings.embedding_batch_size,
+            send_dimensions=settings.embedding_send_dimensions,
         )
     return HashEmbedder(space)
 
@@ -87,7 +91,11 @@ def build(settings: Settings, language_model: tuple[LanguageModel, str] | None =
         graph,
         embedder,
         DefaultParser(),
-        {"filesystem": FilesystemConnector(settings.ingest_root), "http": HttpConnector()},
+        {
+            "filesystem": FilesystemConnector(settings.ingest_root),
+            "http": HttpConnector(),
+            "git": GitConnector(settings.git_username, settings.git_token.get_secret_value()),
+        },
         queue,
     )
     extraction = ExtractionService(store, store, graph, model, embedder, ontology, sources, model_name)

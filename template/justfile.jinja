@@ -21,8 +21,12 @@ db:
     docker compose up -d --wait db
     {{local_env}} uv run kb migrate
 
+# Database, API (http://localhost:[[ http_port ]]) and worker from the image, OpenAI embeddings (OPENAI_API_KEY)
+up:
+    docker compose --profile app up -d --build --wait
+
 db-down:
-    docker compose down
+    docker compose --profile app down
 
 # Ingest every source of sources.yaml now and run the extraction jobs (local database)
 sync *sources: db

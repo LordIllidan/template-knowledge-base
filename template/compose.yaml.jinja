@@ -1,5 +1,7 @@
 # Local development: PostgreSQL 18 + pgvector + Apache AGE. `just db` starts it and applies migrations.
-# The password is for this local container only; deployments take DATABASE_URL from a secret store.
+# `just up` also starts the API and the worker from the image (profile `app`) with OpenAI embeddings:
+# export OPENAI_API_KEY first (and ANTHROPIC_API_KEY with LLM_PROVIDER=claude for extraction and answers).
+# The password is for this local container only; deployments take DATABASE_URL and keys from a secret store.
 services:
   db:
     build: docker/postgres
@@ -17,6 +19,41 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  api: &app
+    profiles: [app]
+    build: .
+    image: [[ project_name ]]:local
+    command: ["sh", "-c", "kb migrate && kb serve"]
+    environment: &app-env
+      DATABASE_URL: postgresql://kb:kb-local-only@db:5432/[[ db_name ]]
+      EMBEDDING_PROVIDER: openai
+      EMBEDDING_BASE_URL: https://api.openai.com/v1
+      EMBEDDING_MODEL: text-embedding-3-small
+      EMBEDDING_SPACE: openai-3-small-1536
+      EMBEDDING_DIMENSIONS: "1536"
+      EMBEDDING_API_KEY: ${OPENAI_API_KEY:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-none}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GIT_TOKEN: ${GIT_TOKEN:-}
+      # Local only: every request is this user with all scopes. Deployments set AUTH_ISSUER instead.
+      AUTH_DEV_SUBJECT: local-developer
+    volumes:
+      - ./sources.yaml:/app/sources.yaml:ro
+      - ./eval/corpus:/app/eval/corpus:ro
+    ports:
+      - "127.0.0.1:[[ http_port ]]:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  worker:
+    <<: *app
+    command: ["kb", "worker"]
+    ports: []
+    depends_on:
+      api:
+        condition: service_started
 
 volumes:
   db-data:
