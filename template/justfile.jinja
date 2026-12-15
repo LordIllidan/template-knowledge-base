@@ -7,6 +7,10 @@ db_url := "postgresql://kb:kb-local-only@localhost:5432/[[ db_name ]]"
 # Offline defaults for local work: lexical hash embeddings, recorded/gazetteer extraction, dev auth.
 local_env := "DATABASE_URL=" + db_url + " LLM_PROVIDER=${LLM_PROVIDER:-recorded} AUTH_DEV_SUBJECT=${AUTH_DEV_SUBJECT:-dev}"
 live_env := "DATABASE_URL=" + db_url + " LLM_PROVIDER=claude EMBEDDING_PROVIDER=openai EMBEDDING_BASE_URL=https://api.openai.com/v1 EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small} EMBEDDING_SPACE=${EMBEDDING_SPACE:-openai-3-small-1536} EMBEDDING_DIMENSIONS=${EMBEDDING_DIMENSIONS:-1536} EMBEDDING_API_KEY=${OPENAI_API_KEY:?export OPENAI_API_KEY}"
+# Kubernetes manifest checks (deploy-check), pinned by digest. kustomize v5.8.3, kubeconform v0.8.0
+kustomize_image := "registry.k8s.io/kustomize/kustomize@sha256:429eda4a1c76a7de458d0c4ca3ded9b5d764899ff6bdaeccc1d98b1b6ee873e4"
+kubeconform_image := "ghcr.io/yannh/kubeconform@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e"
+kubernetes_version := "1.34.0"
 
 # List recipes
 default:
@@ -116,6 +120,17 @@ check: fmt-check lint ontology openapi test contract-check
 mutation:
     uv run mutmut run
     uv run mutmut results
+
+# Kubernetes manifests (deploy/): kustomize build of every overlay, validated against the Kubernetes schemas
+# (needs Docker; the security workflow runs the same check). Runbook: docs/references/operations.md
+deploy-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for overlay in dev prod; do
+      echo "deploy/overlays/$overlay"
+      docker run --rm -v "$(pwd)/deploy:/deploy:ro" {{kustomize_image}} build "/deploy/overlays/$overlay" \
+        | docker run --rm -i {{kubeconform_image}} -strict -summary -kubernetes-version {{kubernetes_version}} -
+    done
 
 # Container lint + build + smoke test (needs Docker; CI job `image` runs it too)
 image tag="[[ project_name ]]:local":
