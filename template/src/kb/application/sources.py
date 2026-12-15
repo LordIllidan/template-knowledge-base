@@ -30,15 +30,40 @@ class ExtractionProfile(_Strict):
     enabled: bool = True
 
 
+# connector -> (allowed options, required options)
+_CONNECTOR_OPTIONS: dict[str, tuple[set[str], set[str]]] = {
+    "filesystem": ({"path", "glob"}, set()),
+    "http": ({"urls"}, {"urls"}),
+    "git": ({"url", "ref", "path", "glob"}, {"url"}),
+}
+
+
 class Source(_Strict):
     id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,62}$")
-    connector: Literal["filesystem", "http"]
+    connector: Literal["filesystem", "http", "git"]
     options: dict[str, Any] = Field(default_factory=dict)
     schedule_minutes: int | None = Field(default=None, ge=1)
     chunking: Chunking = Chunking()
     extraction_profile: str = "default"
     acl: tuple[str, ...] = ()
     enabled: bool = True
+
+    @model_validator(mode="after")
+    def _options_fit_connector(self) -> Self:
+        allowed, required = _CONNECTOR_OPTIONS[self.connector]
+        unknown = sorted(set(self.options) - allowed)
+        missing = sorted(required - set(self.options))
+        if unknown or missing:
+            raise ValueError(
+                f"source {self.id} ({self.connector}): unknown options {unknown}, missing options {missing}"
+            )
+        urls = [str(u) for u in self.options.get("urls", [])] + (
+            [str(self.options["url"])] if "url" in self.options else []
+        )
+        scheme = ("https://",) if self.connector == "git" else ("https://", "http://")
+        if bad := [u for u in urls if not u.startswith(scheme)]:
+            raise ValueError(f"source {self.id}: URLs must start with {' or '.join(scheme)}: {bad}")
+        return self
 
 
 class SourcesConfig(_Strict):

@@ -20,11 +20,34 @@ def test_sources_parse_with_defaults() -> None:
         {"sources": [{"id": "a", "connector": "filesystem", "extraction_profile": "missing"}]},
         {"sources": [{"id": "a", "connector": "filesystem", "chunking": {"max_chars": 300, "overlap_chars": 300}}]},
         {"sources": [{"id": "a", "connector": "filesystem", "unknown": 1}]},
+        {"sources": [{"id": "a", "connector": "filesystem", "options": {"url": "https://x"}}]},
+        {"sources": [{"id": "a", "connector": "http", "options": {"urls": ["ftp://x/a"]}}]},
+        {"sources": [{"id": "a", "connector": "git"}]},
+        {"sources": [{"id": "a", "connector": "git", "options": {"url": "http://git.example/r.git"}}]},
+        {"sources": [{"id": "a", "connector": "git", "options": {"url": "file:///srv/repo"}}]},
     ],
 )
 def test_invalid_configuration_is_rejected(data: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         parse_sources(data)
+
+
+def test_connector_options_are_accepted_when_complete() -> None:
+    config = parse_sources(
+        {
+            "sources": [
+                {"id": "web", "connector": "http", "options": {"urls": ["https://example.org/a"]}},
+                {
+                    "id": "repo",
+                    "connector": "git",
+                    "options": {"url": "https://git.example/docs.git", "ref": "v1", "path": "docs", "glob": "**/*"},
+                },
+            ]
+        }
+    )
+
+    assert config.source("repo").options["ref"] == "v1"
+    assert config.source("web").connector == "http"
 
 
 def test_unknown_source_is_an_error() -> None:
