@@ -63,7 +63,7 @@ def test_api_uses_use_cases_not_adapters() -> None:
 
 def test_each_external_system_has_one_adapter() -> None:
     owners = {
-        "anthropic": {"kb.infrastructure.llm"},
+        "anthropic": {"kb.infrastructure.llm", "kb.infrastructure.rerankers"},
         "rdflib": {"kb.infrastructure.ontology_rdf"},
         "pyshacl": {"kb.infrastructure.ontology_rdf"},
         "pypdf": {"kb.infrastructure.parsers"},
@@ -71,7 +71,7 @@ def test_each_external_system_has_one_adapter() -> None:
         "pptx": {"kb.infrastructure.parsers"},
         "openpyxl": {"kb.infrastructure.parsers"},
         "dulwich": {"kb.infrastructure.connectors"},
-        "httpx": {"kb.infrastructure.connectors", "kb.infrastructure.embedders"},
+        "httpx": {"kb.infrastructure.connectors", "kb.infrastructure.embedders", "kb.infrastructure.rerankers"},
         "psycopg": {
             "kb.infrastructure.db",
             "kb.infrastructure.postgres",

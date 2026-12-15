@@ -47,6 +47,16 @@ class Settings(BaseSettings):
     llm_judge_model: str = "claude-opus-5-5"
     llm_recordings_dir: Path = Path("eval/recordings")
 
+    # Reranking of the top hybrid-search candidates: "none", "claude" (listwise, RERANK_MODEL is a Claude
+    # model) or "http" (rerank API: RERANK_STYLE cohere for Cohere / Voyage AI / Jina, tei for Text Embeddings
+    # Inference). Compare with `kb eval`: it reports recall/MRR with and without the reranker.
+    rerank_provider: Literal["none", "claude", "http"] = "none"
+    rerank_model: str = "claude-haiku-5-5"
+    rerank_style: Literal["cohere", "tei"] = "cohere"
+    rerank_base_url: str = ""
+    rerank_api_key: SecretStr = SecretStr("")
+    rerank_candidates: int = Field(default=30, ge=1, le=200)
+
     # Authentication: JWT bearer tokens from an OIDC issuer (JWKS). Groups claim drives document ACLs.
     auth_issuer: str = ""
     auth_audience: str = ""

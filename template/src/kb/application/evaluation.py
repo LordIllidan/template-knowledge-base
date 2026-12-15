@@ -147,6 +147,11 @@ class EvaluationService:
             report.metrics["mrr"] = sum(ranks) / len(ranks)
             self._gate(report, f"recall@{t.k}", t.recall_at_k)
             self._gate(report, "mrr", t.mrr)
+            if self._search.reranks:
+                # The same cases without the reranker: shows what it adds (not gated).
+                recalls, ranks = self._retrieval(suite.retrieval, t.k, EvalReport(), rerank=False)
+                report.metrics[f"recall@{t.k}_without_rerank"] = sum(recalls) / len(recalls)
+                report.metrics["mrr_without_rerank"] = sum(ranks) / len(ranks)
         if suite.extraction:
             precision, recall = self._extraction(suite.extraction, report)
             report.metrics["extraction_precision"] = precision
@@ -170,12 +175,15 @@ class EvaluationService:
                 report.failures.append(f"total_tokens = {total} > limit {t.max_total_tokens}")
         return report
 
-    def _retrieval(self, cases: Sequence[RetrievalCase], k: int, report: EvalReport) -> tuple[list[float], list[float]]:
+    def _retrieval(
+        self, cases: Sequence[RetrievalCase], k: int, report: EvalReport, *, rerank: bool = True
+    ) -> tuple[list[float], list[float]]:
         recalls: list[float] = []
         ranks: list[float] = []
         for case in cases:
             principal = Principal("eval", frozenset(case.groups))
-            uris = list(dict.fromkeys(hit.document_uri for hit in self._search.hybrid(case.question, principal, k * 3)))
+            found = self._search.hybrid(case.question, principal, k * 3, rerank=rerank)
+            uris = list(dict.fromkeys(hit.document_uri for hit in found))
             recalls.append(recall_at_k(uris, case.expect_documents, k))
             ranks.append(reciprocal_rank(uris, case.expect_documents))
             if recalls[-1] < 1.0:

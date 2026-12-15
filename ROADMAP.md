@@ -20,11 +20,11 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 - [x] Testy: sędzia i licznik kosztów na stubach klientów (bez sieci).
 
 ### 1.2 Reranker
-- [ ] Port `Reranker` (query, hity -> hity z nową kolejnością i score).
-- [ ] Adaptery: `none` **[domyślnie]**, `claude` (listwise, structured output, Haiku),
+- [x] Port `Reranker` (query, hity -> hity z nową kolejnością i score).
+- [x] Adaptery: `none` **[domyślnie]**, `claude` (listwise, structured output, Haiku),
       `http` (API `/rerank` w kształcie Cohere/Voyage/Jina/TEI).
-- [ ] `SearchService`: rerank top `RERANK_CANDIDATES` (30) po RRF, przed ACL-safe obcięciem do k.
-- [ ] Eval: porównanie z/bez rerankera w raporcie live.
+- [x] `SearchService`: rerank top `RERANK_CANDIDATES` (30) po RRF, przed ACL-safe obcięciem do k.
+- [x] Eval: porównanie z/bez rerankera w raporcie live.
 
 ### 1.3 Kontekstowe chunki
 - [ ] Migracja: `chunk.context` (tekst), wliczany do embeddingu i FTS, nie do cytatu.

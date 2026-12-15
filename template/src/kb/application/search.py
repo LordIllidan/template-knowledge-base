@@ -1,9 +1,10 @@
-"""Retrieval: hybrid search (full-text + vector, fused by rank), graph expansion around the entities of a
-question, and paths between two entities. Every result respects the caller's ACL."""
+"""Retrieval: hybrid search (full-text + vector, fused by rank, optionally reranked), graph expansion around
+the entities of a question, and paths between two entities. Every result respects the caller's ACL."""
 
 from collections.abc import Sequence
+from dataclasses import replace
 
-from kb.application.ports import Embedder, GraphIndex, KnowledgeStore, SearchIndex
+from kb.application.ports import Embedder, GraphIndex, KnowledgeStore, Reranker, SearchIndex
 from kb.domain.fusion import reciprocal_rank_fusion
 from kb.domain.model import EntityView, Principal, SearchHit, Subgraph
 from kb.domain.ontology import Ontology
@@ -21,15 +22,24 @@ class SearchService:
         graph: GraphIndex,
         embedder: Embedder,
         ontology: Ontology,
+        reranker: Reranker | None = None,
+        rerank_candidates: int = 30,
     ) -> None:
         self._index = index
         self._knowledge = knowledge
         self._graph = graph
         self._embedder = embedder
         self._ontology = ontology
+        self._reranker = reranker
+        self._rerank_candidates = rerank_candidates
 
-    def hybrid(self, query: str, principal: Principal, k: int = 10) -> list[SearchHit]:
-        """Full-text (with SKOS synonyms and narrower concepts) and vector rankings fused with RRF."""
+    @property
+    def reranks(self) -> bool:
+        return self._reranker is not None
+
+    def hybrid(self, query: str, principal: Principal, k: int = 10, *, rerank: bool = True) -> list[SearchHit]:
+        """Full-text (with SKOS synonyms and narrower concepts) and vector rankings fused with RRF; with a
+        reranker, the top `rerank_candidates` (only chunks the caller may see) are reordered by it."""
         query = query.strip()
         if not query:
             return []
@@ -37,13 +47,20 @@ class SearchService:
         text_ranking = self._index.text_search([*search_terms(query), *expansion], principal, CANDIDATES)
         vector = self._embedder.embed([query])[0]
         vector_ranking = self._index.vector_search(self._embedder.space, vector, principal, CANDIDATES)
-        fused = reciprocal_rank_fusion({"text": text_ranking, "vector": vector_ranking})[:k]
+        reranking = rerank and self._reranker is not None
+        fused = reciprocal_rank_fusion({"text": text_ranking, "vector": vector_ranking})
+        fused = fused[: max(k, self._rerank_candidates) if reranking else k]
         hits = {hit.chunk_id: hit for hit in self._index.hits([r.item for r in fused], principal)}
-        return [
+        ranked = [
             SearchHit(h.chunk_id, h.document_uri, h.title, h.heading, h.content, r.score, r.channels)
             for r in fused
             if (h := hits.get(r.item)) is not None
         ]
+        if not reranking or self._reranker is None or not ranked:
+            return ranked[:k]
+        scores = self._reranker.scores(query, [f"{h.title}\n{h.heading}\n{h.content}" for h in ranked])
+        order = sorted(range(len(ranked)), key=lambda i: -scores[i])  # stable: ties keep the fused order
+        return [replace(ranked[i], score=scores[i], channels=(*ranked[i].channels, "rerank")) for i in order[:k]]
 
     def seed_entities(self, query: str, principal: Principal, limit: int = 5) -> list[EntityView]:
         """Entities a question is about (that the caller may know of): matching names and concept labels

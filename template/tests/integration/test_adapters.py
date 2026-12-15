@@ -27,6 +27,7 @@ from kb.infrastructure.llm import (
     parse_extraction,
 )
 from kb.infrastructure.ontology_rdf import load_ontology
+from kb.infrastructure.rerankers import ClaudeReranker, HttpReranker
 from kb.mcp_server.server import create_server
 from tests.integration.conftest import ROOT
 
@@ -225,3 +226,68 @@ def test_cli_checks_ontology_runs_eval_and_rebuilds_the_graph(
     assert main(["graph-rebuild"]) == 0
     assert main(["worker", "--once"]) == 0
     assert "recall@" in capsys.readouterr().out
+
+
+def test_http_reranker_speaks_the_cohere_and_tei_shapes() -> None:
+    requests: list[dict[str, Any]] = []
+
+    def cohere(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"results": [{"index": 1, "relevance_score": 0.9}, {"index": 0, "relevance_score": 0.1}]}
+        )
+
+    def tei(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json=[{"index": 0, "score": 0.7}, {"index": 5, "score": 1.0}])
+
+    usage = UsageMeter()
+    hosted = HttpReranker(
+        "https://r",
+        "key",
+        "rerank-2",
+        client=httpx.Client(base_url="https://r", transport=httpx.MockTransport(cohere)),
+        usage=usage,
+    )
+    local = HttpReranker(
+        "https://r", "", "bge", "tei", client=httpx.Client(base_url="https://r", transport=httpx.MockTransport(tei))
+    )
+
+    assert hosted.scores("q", ["a", "b"]) == [0.1, 0.9]
+    assert local.scores("q", ["a", "b"]) == [0.7, 0.0]
+    assert hosted.scores("q", []) == []
+    assert requests[0] == {"model": "rerank-2", "query": "q", "documents": ["a", "b"]}
+    assert requests[1] == {"query": "q", "texts": ["a", "b"]}
+    assert usage.snapshot() == {"rerank-2": ModelUsage(1, 0, 0)}
+
+
+def test_http_reranker_retries_then_fails() -> None:
+    sleeps: list[float] = []
+    statuses = iter([503, 200])
+
+    def flaky(_: httpx.Request) -> httpx.Response:
+        status = next(statuses)
+        return httpx.Response(status, json={"data": [{"index": 0, "relevance_score": 0.5}]} if status == 200 else None)
+
+    client = httpx.Client(base_url="https://r", transport=httpx.MockTransport(flaky))
+    broken = httpx.Client(base_url="https://r", transport=httpx.MockTransport(lambda _: httpx.Response(401)))
+
+    assert HttpReranker("https://r", "k", "m", client=client, sleep=sleeps.append).scores("q", ["a"]) == [0.5]
+    assert sleeps == [1.0]
+    with pytest.raises(httpx.HTTPStatusError):
+        HttpReranker("https://r", "k", "m", client=broken).scores("q", ["a"])
+
+
+def test_claude_reranker_scores_numbered_passages() -> None:
+    client = stub_client(
+        json.dumps({"scores": [{"id": 1, "score": 0.8}, {"id": 0, "score": 1.7}, {"id": 9, "score": 1}]})
+    )
+    reranker = ClaudeReranker("claude-haiku-5-5", client)
+
+    scores = reranker.scores("gwarancja", ["pierwszy", "drugi"])
+
+    request = client.messages.requests[0]
+    assert request["model"] == "claude-haiku-5-5"
+    assert '<passage id="1">\ndrugi\n</passage>' in request["messages"][0]["content"]
+    assert scores == [1.0, 0.8]
+    assert reranker.scores("q", []) == []

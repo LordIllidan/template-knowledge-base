@@ -137,6 +137,18 @@ class FakeLanguageModel:
 
 
 @dataclass
+class FakeReranker:
+    """Scores passages by how many of the `favourite` words they contain; records what it was shown."""
+
+    favourite: tuple[str, ...] = ()
+    seen: list[str] = field(default_factory=list[str])
+
+    def scores(self, query: str, passages: Sequence[str]) -> list[float]:
+        self.seen.extend(passages)
+        return [float(sum(word in p for word in self.favourite)) for p in passages]
+
+
+@dataclass
 class FakeJudge:
     """Correct when the answer contains the expected text; grounded when it cites anything."""
 

@@ -34,7 +34,8 @@ gazetteer extraction. `just up` runs the image (API + worker) with OpenAI embedd
 
 Configuration (environment): `DATABASE_URL`, `EMBEDDING_PROVIDER` / `EMBEDDING_SPACE` / `EMBEDDING_MODEL` /
 `EMBEDDING_DIMENSIONS` / `EMBEDDING_BASE_URL` / `EMBEDDING_API_KEY` / `EMBEDDING_SEND_DIMENSIONS` /
-`EMBEDDING_BATCH_SIZE`, `GIT_TOKEN` / `GIT_USERNAME`, `LLM_PROVIDER` / `LLM_EXTRACTION_MODEL` /
+`EMBEDDING_BATCH_SIZE`, `GIT_TOKEN` / `GIT_USERNAME`, `RERANK_PROVIDER` / `RERANK_MODEL` / `RERANK_STYLE` /
+`RERANK_BASE_URL` / `RERANK_API_KEY` / `RERANK_CANDIDATES`, `LLM_PROVIDER` / `LLM_EXTRACTION_MODEL` /
 `LLM_ANSWER_MODEL`, `AUTH_ISSUER` / `AUTH_AUDIENCE` / `AUTH_JWKS_URL` / `AUTH_GROUPS_CLAIM`, `PORT`.
 A new embedding model gets a new `EMBEDDING_SPACE` name: it is indexed side by side (`kb worker` backfills)
 and searched once you switch the variable.

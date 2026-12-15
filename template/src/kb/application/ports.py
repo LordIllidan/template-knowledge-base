@@ -97,6 +97,12 @@ class LanguageModel(Protocol):
         ...
 
 
+class Reranker(Protocol):
+    def scores(self, query: str, passages: Sequence[str]) -> list[float]:
+        """Relevance of each passage to the query (higher = better), aligned with `passages`."""
+        ...
+
+
 class AnswerJudge(Protocol):
     def judge(self, question: str, expected: str, answer: str, sources: Sequence[SearchHit]) -> Judgement:
         """Scores of `answer` against the `expected` answer and the `sources` it cites."""

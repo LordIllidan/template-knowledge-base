@@ -16,6 +16,7 @@ from tests.unit.fakes import (
     FakeGraph,
     FakeJudge,
     FakeLanguageModel,
+    FakeReranker,
     InMemoryKnowledgeBase,
     extraction,
     sample_ontology,
@@ -23,7 +24,10 @@ from tests.unit.fakes import (
 
 
 def evaluation(
-    model: FakeLanguageModel | None = None, judge: FakeJudge | None = None, usage: UsageMeter | None = None
+    model: FakeLanguageModel | None = None,
+    judge: FakeJudge | None = None,
+    usage: UsageMeter | None = None,
+    reranker: FakeReranker | None = None,
 ) -> EvaluationService:
     store = InMemoryKnowledgeBase()
     embedder = FakeEmbedder()
@@ -35,7 +39,7 @@ def evaluation(
         chunk_id = store.apply_chunk_changes(document_id, {}, [TextChunk(0, "", text, uri)], [], uri)[0]
         store.store_chunk_embeddings(embedder.space, {chunk_id: embedder.embed([text])[0]})
     ontology = sample_ontology()
-    search = SearchService(store, store, FakeGraph(), embedder, ontology)
+    search = SearchService(store, store, FakeGraph(), embedder, ontology, reranker)
     language_model = model or FakeLanguageModel()
     answering = AnsweringService(search, language_model)
     return EvaluationService(search, language_model, ontology, answering, judge, usage)
@@ -180,3 +184,17 @@ def test_token_budget_and_thresholds_file_gate_the_run() -> None:
     assert report.usage == {"judge": ModelUsage(2, 1200, 200)}
     assert report.failures == ["total_tokens = 1400 > limit 1000"]
     assert "| judge | 2 | 1200 | 200 |" in report.to_markdown()
+
+
+def test_with_a_reranker_the_report_shows_retrieval_without_it() -> None:
+    suite = parse_suite(
+        {
+            "thresholds": {"k": 1, "recall_at_k": 0, "mrr": 0},
+            "retrieval": [{"question": "Ile trwa gwarancja?", "expect_documents": ["gwarancja.md"]}],
+        }
+    )
+
+    report = evaluation(reranker=FakeReranker(favourite=("Plan",))).run(suite)
+
+    assert set(report.metrics) == {"recall@1", "mrr", "recall@1_without_rerank", "mrr_without_rerank"}
+    assert report.metrics["recall@1_without_rerank"] == 1.0

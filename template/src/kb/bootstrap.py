@@ -9,7 +9,7 @@ from kb.application.answering import AnsweringService
 from kb.application.evaluation import EvaluationService
 from kb.application.extraction import ExtractionService
 from kb.application.ingestion import IngestionService
-from kb.application.ports import AnswerJudge, Embedder, EmbeddingSpace, LanguageModel
+from kb.application.ports import AnswerJudge, Embedder, EmbeddingSpace, LanguageModel, Reranker
 from kb.application.search import SearchService
 from kb.application.sources import SourcesConfig, parse_sources
 from kb.application.usage import UsageMeter
@@ -25,6 +25,7 @@ from kb.infrastructure.ontology_rdf import load_ontology
 from kb.infrastructure.parsers import DefaultParser
 from kb.infrastructure.postgres import PostgresStore
 from kb.infrastructure.queue import PostgresJobQueue
+from kb.infrastructure.rerankers import ClaudeReranker, HttpReranker
 from kb.infrastructure.settings import Settings
 
 
@@ -53,6 +54,20 @@ def make_language_model(settings: Settings, usage: UsageMeter | None = None) -> 
     if settings.llm_provider == "recorded":
         return RecordedLanguageModel(settings.llm_recordings_dir), "recorded"
     return NoLanguageModel(), "none"
+
+
+def make_reranker(settings: Settings, usage: UsageMeter | None = None) -> Reranker | None:
+    if settings.rerank_provider == "claude":
+        return ClaudeReranker(settings.rerank_model, usage=usage)
+    if settings.rerank_provider == "http":
+        return HttpReranker(
+            settings.rerank_base_url,
+            settings.rerank_api_key.get_secret_value(),
+            settings.rerank_model,
+            settings.rerank_style,
+            usage=usage,
+        )
+    return None
 
 
 def make_judge(settings: Settings, usage: UsageMeter | None = None) -> AnswerJudge | None:
@@ -112,7 +127,9 @@ def build(
         queue,
     )
     extraction = ExtractionService(store, store, graph, model, embedder, ontology, sources, model_name)
-    search = SearchService(store, store, graph, embedder, ontology)
+    search = SearchService(
+        store, store, graph, embedder, ontology, make_reranker(settings, usage), settings.rerank_candidates
+    )
     answering = AnsweringService(search, model)
     evaluation = EvaluationService(search, model, ontology, answering, judge or make_judge(settings, usage), usage)
     worker = Worker(queue, store, sources, ingestion, extraction, SystemClock())
