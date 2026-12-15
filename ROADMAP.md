@@ -1,0 +1,124 @@
+# Roadmapa szablonu knowledge-base
+
+Plan rozbudowy po v1 (PR #1, #2). Każdy etap = gałąź + PR (stackowane na poprzednim), każde zadanie =
+osobny commit z testami. Etap jest skończony, gdy `ci/test-template.sh` przechodzi w CI (oba warianty,
+obraz). Zasady: porty w `application/`, adaptery w `infrastructure/`, testy architektury aktualizowane
+razem z kodem, dokumentacja w `docs/references/` w tym samym commicie, nowe zależności nazwane w PR.
+
+Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone **[domyślnie]**.
+
+## Etap 1: jakość wyników (P1)
+
+### 1.1 Ewaluacja na prawdziwych modelach
+- [ ] `kb eval --live`: ten sam zestaw pytań, ale aktywne `EMBEDDING_*` i `LLM_PROVIDER=claude`.
+- [ ] Ocena odpowiedzi: ugruntowanie (każde zdanie ma cytat), poprawność względem `expected_answer`
+      — sędzia Claude ze structured output **[domyślnie]**, wynik 0..1 na pytanie.
+- [ ] Koszt: tokeny (usage) i liczba wywołań embeddingów na przebieg; raport JSON + podsumowanie Markdown.
+- [ ] Osobne progi `eval/live.yaml` (recall@k, MRR, groundedness, correctness, max koszt).
+- [ ] Workflow `eval-live.yml` w wygenerowanym repo: `workflow_dispatch` + co tydzień, environment `eval`
+      z sekretami `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`; raport jako artefakt i job summary.
+- [ ] Testy: sędzia i licznik kosztów na stubach klientów (bez sieci).
+
+### 1.2 Reranker
+- [ ] Port `Reranker` (query, hity -> hity z nową kolejnością i score).
+- [ ] Adaptery: `none` **[domyślnie]**, `claude` (listwise, structured output, Haiku),
+      `http` (API `/rerank` w kształcie Cohere/Voyage/Jina/TEI).
+- [ ] `SearchService`: rerank top `RERANK_CANDIDATES` (30) po RRF, przed ACL-safe obcięciem do k.
+- [ ] Eval: porównanie z/bez rerankera w raporcie live.
+
+### 1.3 Kontekstowe chunki
+- [ ] Migracja: `chunk.context` (tekst), wliczany do embeddingu i FTS, nie do cytatu.
+- [ ] `sources.yaml`: `contextualize: true` per źródło.
+- [ ] Generacja przez LLM per chunk z cache'owanym promptem dokumentu (prompt caching), wersja w
+      `CONTEXTUALIZER_VERSION`; zmiana wersji = ponowne przeliczenie.
+- [ ] `RecordedLanguageModel`/`NoLanguageModel`: deterministycznie (nagranie lub tytuł + ścieżka nagłówków).
+- [ ] Testy: zmiana chunka przelicza tylko jego kontekst i embedding.
+
+### 1.4 Rozwiązywanie encji
+- [ ] Kandydaci do scalenia: ta sama klasa, podobieństwo nazw (`pg_trgm`) i embeddingów encji.
+- [ ] Tabela `entity_merge_candidate` (para, score, powód, status).
+- [ ] Scalanie: relacje i dowody przenoszone na encję docelową, nazwa scalanej jako alias, projekcja AGE
+      aktualizowana; idempotentne, odwracalne przez zapis historii.
+- [ ] Auto-scalanie powyżej progu wyłączone **[domyślnie]**; decyzje przez kuratora (2.1).
+
+## Etap 2: graf i ontologia w praktyce (P2)
+
+### 2.1 Kurator faktów
+- [ ] Scope `kb.curate`; API: lista odrzuconych faktów i kandydatów do scalenia (filtry, paginacja),
+      akceptuj / odrzuć / scal; każda decyzja w `curation_log` (kto, kiedy, co).
+- [ ] Zaakceptowany fakt przechodzi ponownie `Ontology.check` i SHACL (kurator nie obchodzi ontologii).
+- [ ] Narzędzie MCP tylko do odczytu kolejki (agent proponuje, człowiek decyduje).
+
+### 2.2 Wersjonowanie ontologii
+- [ ] Snapshot ontologii (hash + lista klas/relacji) zapisany przy każdej ekstrakcji.
+- [ ] `kb ontology diff`: dodane / usunięte / przemianowane (`owl:deprecated` + `dcterms:isReplacedBy`)
+      i liczba dotkniętych encji i relacji w bazie.
+- [ ] `kb ontology migrate`: przemianowania przepisane w tabelach i AGE, usunięte typy -> fakty do
+      kuratora, ponowna ekstrakcja tylko chunków z dotkniętymi typami.
+- [ ] Bramka CI: zmiana ontologii bez wpisu w `ontology/CHANGELOG.md` = czerwone.
+
+### 2.3 Fakty w czasie
+- [ ] Ontologia: adnotacja `kb:temporal true` na relacjach z okresem ważności.
+- [ ] Ekstrakcja: opcjonalne `valid_from` / `valid_to` (ISO 8601) dla takich relacji.
+- [ ] Migracja: kolumny w `relation`, właściwości krawędzi AGE.
+- [ ] API/MCP: parametr `as_of` w expand / paths / search (relacje nieważne w dniu X pominięte).
+
+### 2.4 Pytania globalne (społeczności grafu)
+- [ ] Wykrywanie społeczności: Leiden/Louvain na grafie relacji (`networkx` **[domyślnie]**), job workera
+      po zmianach grafu, hierarchia 2 poziomów.
+- [ ] Streszczenia społeczności przez LLM (z dowodami), tabela `community` + embedding.
+- [ ] `/api/answer` `mode: global` (map-reduce po streszczeniach), `mode: auto` wybiera tryb.
+- [ ] Eval: pytania globalne w zestawie.
+
+## Etap 3: produkcja (P3)
+
+### 3.1 Obserwowalność
+- [ ] OpenTelemetry: trace'y FastAPI, psycopg, httpx, wywołań LLM (spany z modelem i tokenami).
+- [ ] Metryki: opóźnienie synchronizacji per źródło, długość kolejki i wiek najstarszego zadania,
+      tokeny i koszt LLM, czas wyszukiwania; eksport OTLP (`OTEL_EXPORTER_OTLP_ENDPOINT`).
+- [ ] Logi JSON z trace id; testy jak w dotnet-api (własny trace id, oczekiwany span).
+
+### 3.2 Ochrona API
+- [ ] Limity per subject i endpoint (token bucket w PostgreSQL: działa przy wielu instancjach);
+      `/api/answer` osobny, niższy limit; 429 z `Retry-After`.
+- [ ] Audyt: tabela `audit_event` (subject, endpoint, hash zapytania; treść opcjonalnie), retencja.
+
+### 3.3 Wdrożenie
+- [ ] ADR: gdzie działa Apache AGE (Azure Database for PostgreSQL, własny Postgres / Kubernetes z obrazem
+      `docker/postgres`; nie AWS RDS / Cloud SQL) i co wtedy.
+- [ ] Manifesty: kustomize **[domyślnie]** (api, worker, mcp; overlay `dev` z Postgresem), walidacja
+      `kubeconform` w CI.
+- [ ] Backup / restore: tabele są prawdą, graf AGE odtwarzany `kb graph-rebuild`; runbook i test
+      odtworzenia w CI (dump -> nowa baza -> rebuild -> eval).
+
+### 3.4 Workflowy wygenerowanego repo w prawdziwym repo
+- [ ] Decyzja właściciela: repo-piaskownica (np. `template-knowledge-base-sandbox`) i token do pushu.
+- [ ] Job w `template.yml`: render -> push do piaskownicy -> uruchomienie `ci.yml`, `security.yml`,
+      `mutation.yml`, `change-review.yml` -> wynik.
+
+## Etap 4: rozszerzenia (P4)
+
+### 4.1 Konektory i formaty
+- [ ] Confluence (REST v2: space, strony jako storage HTML, ograniczenia -> ACL).
+- [ ] S3 / MinIO (bucket + prefiks, ETag jako skrót zmian).
+- [ ] SharePoint / OneDrive (Microsoft Graph, client credentials, uprawnienia -> ACL).
+- [ ] Webhook `POST /api/sources/{id}/webhook` z HMAC (GitHub/GitLab push, Confluence) -> sync natychmiast.
+- [ ] OCR skanów: opcjonalny extra `ocr` (docling), parser rejestrowany tylko gdy zainstalowany.
+
+### 4.2 UI
+- [ ] Decyzja właściciela: remote `angular-mf` generowany osobno vs. przykładowy remote w tym szablonie.
+- [ ] Widoki: wyszukiwarka z cytatami, eksplorator grafu (sąsiedztwo, ścieżki), kolejka kuratora.
+
+### 4.3 Multi-tenancy
+- [ ] `tenant_id` we wszystkich tabelach + Row Level Security (`SET app.tenant` per połączenie).
+- [ ] Tenant z claimu tokenu; AGE: właściwość `tenant` na wierzchołkach i krawędziach, filtr w zapytaniach.
+- [ ] Testy izolacji: żaden endpoint ani narzędzie MCP nie zwraca danych innego tenanta.
+
+## Postęp
+
+| Etap | Gałąź | PR | Stan |
+|---|---|---|---|
+| 1 | `feat/roadmap-1-quality` | — | w toku |
+| 2 | `feat/roadmap-2-graph` | — | — |
+| 3 | `feat/roadmap-3-production` | — | — |
+| 4 | `feat/roadmap-4-extensions` | — | — |
