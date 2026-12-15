@@ -52,6 +52,8 @@ class Source(_Strict):
     extraction_profile: str = "default"
     acl: tuple[str, ...] = ()
     enabled: bool = True
+    # Tenant the source's documents and facts belong to (multi-tenant deployments).
+    tenant: str = Field(default="default", pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")
     # Push instead of polling: POST /api/sources/<id>/webhook signed with WEBHOOK_SECRET queues a sync.
     webhook: bool = False
     # Contextual chunks: a language model situates every chunk in its document before embedding (costs one
@@ -90,6 +92,11 @@ class SourcesConfig(_Strict):
             if source.extraction_profile not in self.extraction_profiles:
                 raise ValueError(f"source {source.id}: unknown extraction_profile {source.extraction_profile}")
         return self
+
+    @property
+    def tenants(self) -> list[str]:
+        """Tenants with at least one source, plus the default tenant."""
+        return sorted({"default", *(s.tenant for s in self.sources)})
 
     def source(self, source_id: str) -> Source:
         for source in self.sources:

@@ -117,9 +117,11 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 - [ ] Widoki: wyszukiwarka z cytatami, eksplorator grafu (sąsiedztwo, ścieżki), kolejka kuratora.
 
 ### 4.3 Multi-tenancy
-- [ ] `tenant_id` we wszystkich tabelach + Row Level Security (`SET app.tenant` per połączenie).
-- [ ] Tenant z claimu tokenu; AGE: właściwość `tenant` na wierzchołkach i krawędziach, filtr w zapytaniach.
-- [ ] Testy izolacji: żaden endpoint ani narzędzie MCP nie zwraca danych innego tenanta.
+- [x] `tenant_id` we wszystkich tabelach + Row Level Security (`app.tenant` per transakcja) i rola
+      `kb_app` (RLS nie działa dla superusera).
+- [x] Tenant z claimu tokenu; AGE współdzielony (relacje zawsze w obrębie tenanta, zapytania startują od
+      encji widocznych przez RLS).
+- [x] Testy izolacji: wyszukiwanie, encje, chunki, API i kolejka zadań nie widzą danych innego tenanta.
 
 ## Postęp
 
@@ -127,5 +129,5 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 |---|---|---|---|
 | 1 | `feat/roadmap-1-quality` | #3 | gotowe, CI |
 | 2 | `feat/roadmap-2-graph` | #4 | gotowe, CI |
-| 3 | `feat/roadmap-3-production` | — | — |
-| 4 | `feat/roadmap-4-extensions` | — | — |
+| 3 | `feat/roadmap-3-production` | #5 | gotowe poza 3.4 (decyzja) |
+| 4 | `feat/roadmap-4-extensions` | #6 | gotowe poza 4.2 (decyzja) |

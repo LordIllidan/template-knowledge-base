@@ -144,7 +144,7 @@ def build(
     """Wire everything from settings; `language_model` (model, name) and `judge` replace the configured ones
     (tests)."""
     usage = UsageMeter()
-    database = Database(settings.database_url)
+    database = Database(settings.database_url, role=settings.database_role)
     database.open(wait=False)
     store = PostgresStore(database)
     graph = AgeGraphIndex(database, store)

@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=None, extra="ignore", frozen=True)
 
     database_url: str = Field(description="postgresql://user:password@host:5432/db")
+    # Role for application transactions (migration 0010 creates kb_app): row level security then applies even
+    # when DATABASE_URL's user is a superuser. Required for MULTI_TENANT; recommended everywhere.
+    database_role: str = ""
     port: int = 8000
     log_level: str = "INFO"
 
@@ -103,6 +106,10 @@ class Settings(BaseSettings):
     auth_audience: str = ""
     auth_jwks_url: str = ""
     auth_groups_claim: str = "groups"
+    # Multi-tenancy: the tenant comes from this token claim (MULTI_TENANT=true: a token without it is
+    # rejected); single-tenant deployments run everything as tenant "default".
+    multi_tenant: bool = False
+    auth_tenant_claim: str = "tenant"
     # Local development only: accept unsigned requests as this subject with all scopes. Refused when an
     # issuer is configured.
     auth_dev_subject: str = ""

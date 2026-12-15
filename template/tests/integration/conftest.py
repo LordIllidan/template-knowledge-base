@@ -102,6 +102,7 @@ def settings_for(database_url: str, **overrides: object) -> Settings:
         "llm_provider": "recorded",
         "llm_recordings_dir": ROOT / "eval" / "recordings",
         "auth_dev_subject": "dev",
+        "database_role": "kb_app",
     }
     values.update(overrides)
     return Settings.model_validate(values)

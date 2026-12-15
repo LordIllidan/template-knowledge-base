@@ -27,6 +27,7 @@ services:
     command: ["sh", "-c", "kb migrate && kb serve"]
     environment: &app-env
       DATABASE_URL: postgresql://kb:kb-local-only@db:5432/[[ db_name ]]
+      DATABASE_ROLE: kb_app
       EMBEDDING_PROVIDER: openai
       EMBEDDING_BASE_URL: https://api.openai.com/v1
       EMBEDDING_MODEL: text-embedding-3-small

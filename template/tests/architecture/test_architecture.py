@@ -62,7 +62,7 @@ def test_api_uses_use_cases_not_adapters() -> None:
     allowed = {"fastapi", "pydantic", "jwt"}
     kb = ("kb.domain", "kb.application", "kb.api", "kb.bootstrap", "kb.infrastructure.settings")
     assert violations("kb.api", allowed, kb) == []
-    assert violations("kb.mcp_server", {"mcp"}, ("kb.domain", "kb.bootstrap")) == []
+    assert violations("kb.mcp_server", {"mcp"}, ("kb.domain", "kb.bootstrap", "kb.application.tenancy")) == []
 
 
 def test_each_external_system_has_one_adapter() -> None:

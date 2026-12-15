@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from kb.application.ports import Job
+from kb.application.tenancy import ALL_TENANTS, tenant_scope
 from kb.infrastructure.db import Database
 
 MAX_ATTEMPTS = 5
@@ -25,7 +26,8 @@ class PostgresJobQueue:
             )
 
     def claim(self) -> Job | None:
-        with self._db.transaction() as connection:
+        """The next due job of any tenant; the worker runs it in that job's tenant."""
+        with tenant_scope(ALL_TENANTS), self._db.transaction() as connection:
             # A worker that died leaves its job running; take it back after STALE_LOCK.
             connection.execute(
                 "UPDATE job SET status = 'queued', locked_at = NULL "
@@ -36,11 +38,11 @@ class PostgresJobQueue:
                 "UPDATE job SET status = 'running', locked_at = now(), attempts = attempts + 1, updated_at = now() "
                 "WHERE id = (SELECT id FROM job WHERE status = 'queued' AND run_after <= now() "
                 "ORDER BY run_after, id FOR UPDATE SKIP LOCKED LIMIT 1) "
-                "RETURNING id, kind, payload, attempts"
+                "RETURNING id, kind, payload, attempts, tenant_id"
             ).fetchone()
         if row is None:
             return None
-        return Job(int(row[0]), str(row[1]), dict(row[2]), int(row[3]))
+        return Job(int(row[0]), str(row[1]), dict(row[2]), int(row[3]), str(row[4]))
 
     def complete(self, job_id: int) -> None:
         with self._db.transaction() as connection:
@@ -65,7 +67,7 @@ class PostgresJobQueue:
         return row[0] if row and row[0] else None
 
     def stats(self) -> tuple[int, float]:
-        with self._db.transaction() as connection:
+        with tenant_scope(ALL_TENANTS), self._db.transaction() as connection:
             row = connection.execute(
                 "SELECT count(*), coalesce(extract(epoch FROM now() - min(run_after)), 0) FROM job "
                 "WHERE status = 'queued' AND run_after <= now()"

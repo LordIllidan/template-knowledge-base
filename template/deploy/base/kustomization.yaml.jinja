@@ -19,6 +19,8 @@ configMapGenerator:
   - name: settings
     literals:
       - LOG_LEVEL=INFO
+      # Row level security applies to this role whatever user DATABASE_URL names (migration 0010).
+      - DATABASE_ROLE=kb_app
       - LOG_FORMAT=json
       - OTEL_SERVICE_NAME=[[ project_name ]]
       # OpenTelemetry Collector (traces + metrics over OTLP/HTTP); empty = not exported. Overlays set it.

@@ -71,6 +71,7 @@ class Job:
     kind: str
     payload: Mapping[str, Any]
     attempts: int
+    tenant: str = "default"
 
 
 class Clock(Protocol):

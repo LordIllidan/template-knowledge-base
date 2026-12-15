@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from kb.application.ports import AnswerDraft, ChunkText, EmbeddingSpace, Job, RawDocument, StoredChunk
+from kb.application.tenancy import current_tenant
 from kb.domain.model import (
     Community,
     EntityView,
@@ -686,7 +687,7 @@ class FakeQueue:
         self.jobs: list[dict[str, Any]] = []
 
     def enqueue(self, kind: str, payload: Mapping[str, Any], dedupe_key: str | None = None) -> None:
-        active = [j for j in self.jobs if j["status"] in {"queued", "running"}]
+        active = [j for j in self.jobs if j["status"] in {"queued", "running"} and j["tenant"] == current_tenant()]
         if dedupe_key is not None and any((j["kind"], j["key"]) == (kind, dedupe_key) for j in active):
             return
         self.jobs.append(
@@ -696,6 +697,7 @@ class FakeQueue:
                 "payload": dict(payload),
                 "key": dedupe_key,
                 "status": "queued",
+                "tenant": current_tenant(),
                 "attempts": 0,
                 "at": self.clock.now(),
                 "error": None,
@@ -707,7 +709,7 @@ class FakeQueue:
             if job["status"] == "queued":
                 job["status"] = "running"
                 job["attempts"] += 1
-                return Job(job["id"], job["kind"], job["payload"], job["attempts"])
+                return Job(job["id"], job["kind"], job["payload"], job["attempts"], job["tenant"])
         return None
 
     def complete(self, job_id: int) -> None:
@@ -720,7 +722,9 @@ class FakeQueue:
         return len([j for j in self.jobs if j["status"] == "queued"]), 0.0
 
     def last_enqueued(self, kind: str, dedupe_key: str) -> datetime | None:
-        times = [j["at"] for j in self.jobs if (j["kind"], j["key"]) == (kind, dedupe_key)]
+        times = [
+            j["at"] for j in self.jobs if (j["kind"], j["key"], j["tenant"]) == (kind, dedupe_key, current_tenant())
+        ]
         return max(times) if times else None
 
     def of_kind(self, kind: str) -> list[dict[str, Any]]:

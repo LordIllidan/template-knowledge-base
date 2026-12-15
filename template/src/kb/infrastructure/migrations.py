@@ -13,7 +13,7 @@ _LOCK = 7_461_002
 def migrate(database: Database, directory: Path) -> list[str]:
     applied: list[str] = []
     files = sorted(directory.glob("[0-9][0-9][0-9][0-9]_*.sql"))
-    with database.transaction() as connection:
+    with database.transaction(owner=True) as connection:
         connection.execute("SELECT pg_advisory_xact_lock(%s)", (_LOCK,))
         connection.execute(
             "CREATE TABLE IF NOT EXISTS schema_migration "
