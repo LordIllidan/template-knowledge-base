@@ -43,6 +43,13 @@ and searched once you switch the variable.
 After the first push, a repo admin runs `just protect` once: GitHub then blocks merges with red checks
 and pushes to main (docs/references/quality-gates.md, Enforcement).
 
+## Deploy
+
+Kubernetes manifests (kustomize) in `deploy/`: `overlays/dev` with its own PostgreSQL, `overlays/prod` with an
+external one; `just deploy-check` validates them. Runbook (deploy, secrets, migrations, scaling, backup and
+restore, RPO/RTO): [docs/references/operations.md](docs/references/operations.md). Where PostgreSQL with
+Apache AGE can run: [docs/decisions/0002-postgres-hosting.md](docs/decisions/0002-postgres-hosting.md).
+
 ## Quality
 
 `just check` runs every gate locally (same as CI). Docs: [AGENTS.md](AGENTS.md),

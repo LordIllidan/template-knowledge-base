@@ -76,15 +76,21 @@ class ScriptedModel:
 
 
 @pytest.fixture(scope="session")
-def database_url() -> Iterator[str]:
+def postgres() -> Iterator[PostgresContainer]:
+    """The database container itself (user and database `kb`), for tests that run its tools (pg_dump)."""
     image = DockerImage(path=str(ROOT / "docker" / "postgres"), tag="kb-postgres:test")
-    with image, PostgresContainer(str(image), username="kb", password="kb", dbname="kb", driver=None) as postgres:
-        url = postgres.get_connection_url()
-        database = Database(url, max_size=1)
-        database.open()
-        migrate(database, ROOT / "migrations")
-        database.close()
-        yield url
+    with image, PostgresContainer(str(image), username="kb", password="kb", dbname="kb", driver=None) as container:
+        yield container
+
+
+@pytest.fixture(scope="session")
+def database_url(postgres: PostgresContainer) -> str:
+    url = postgres.get_connection_url()
+    database = Database(url, max_size=1)
+    database.open()
+    migrate(database, ROOT / "migrations")
+    database.close()
+    return url
 
 
 def settings_for(database_url: str, **overrides: object) -> Settings:
