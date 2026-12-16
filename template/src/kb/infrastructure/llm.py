@@ -133,11 +133,9 @@ def ontology_brief(ontology: Ontology) -> str:
     lines = ["Entity types:"]
     lines += [f"- {local_name(c.iri)}: {c.definition}" for c in ontology.classes.values()]
     lines.append("Relation types (subject type -> object type; dated: give valid_from/valid_to when stated):")
-    lines += [
-        f"- {local_name(r.iri)} ({local_name(r.domain)} -> {local_name(r.range)}"
-        f"{', dated' if r.temporal else ''}): {r.definition}"
-        for r in ontology.relations.values()
-    ]
+    for r in ontology.relations.values():
+        dated = ", dated" if r.temporal else ""
+        lines.append(f"- {local_name(r.iri)} ({local_name(r.domain)} -> {local_name(r.range)}{dated}): {r.definition}")
     return "\n".join(lines)
 
 

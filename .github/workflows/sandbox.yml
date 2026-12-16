@@ -1,0 +1,94 @@
+# Sandbox run of the generated repo's own workflows (roadmap 3.4). template.yml runs the generated gates, but
+# not the generated workflows (ci, security, change-policy, change-review, mutation): they only run in a real
+# repository. This renders the template (default answers) into the sandbox repo as branch `candidate` (the
+# sandbox's default branch), keeps a pull request candidate -> main open there (pull_request workflows),
+# dispatches mutation.yml, waits for every run on the pushed commit and fails if any failed.
+#
+# Setup (once): repository variable SANDBOX_REPO (owner/name) and secret SANDBOX_TOKEN, a fine-grained token
+# for the sandbox repo only with Contents, Pull requests, Workflows: read and write, Actions: read.
+name: sandbox
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 5 * * 1'
+
+permissions: {}
+
+concurrency:
+  group: sandbox
+  cancel-in-progress: false
+
+jobs:
+  sandbox:
+    name: render into the sandbox and run its workflows
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    env:
+      SANDBOX: ${{ vars.SANDBOX_REPO }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv tool install copier
+      - name: Render
+        run: copier copy --trust --defaults --quiet --vcs-ref HEAD . "$RUNNER_TEMP/render"
+      - name: Push the render as candidate, keep the pull request open, dispatch mutation
+        id: push
+        env:
+          GH_TOKEN: ${{ secrets.SANDBOX_TOKEN }}
+          GIT_AUTHOR_NAME: template-render
+          GIT_AUTHOR_EMAIL: template-render@users.noreply.github.com
+          GIT_COMMITTER_NAME: template-render
+          GIT_COMMITTER_EMAIL: template-render@users.noreply.github.com
+        run: |
+          test -n "$SANDBOX" || { echo "set the repository variable SANDBOX_REPO"; exit 1; }
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${SANDBOX}.git"
+          cd "$RUNNER_TEMP/render"
+          # The pull request carries the whole project: the change-policy limits (size, dependencies, gates,
+          # suppressions) and the PR description check would block it by design. The sandbox waives them with
+          # the approved:<kind> labels a human would use, so only real failures stay red.
+          for kind in size dependencies gates suppressions description; do
+            gh api -X POST "repos/${SANDBOX}/labels" -f name="approved:${kind}" -f color=ededed >/dev/null 2>&1 || true
+          done
+          git init -q -b candidate
+          git add -A
+          git fetch -q "$remote" main
+          # The render on top of the sandbox's main, so the pull request has a common history.
+          commit=$(git commit-tree "$(git write-tree)" -p FETCH_HEAD -m "render: ${GITHUB_REPOSITORY}@${GITHUB_SHA::7}")
+          git push -q --force "$remote" "${commit}:refs/heads/candidate"
+          echo "sha=${commit}" >> "$GITHUB_OUTPUT"
+          if ! gh pr view candidate -R "$SANDBOX" --json number >/dev/null 2>&1; then
+            gh pr create -R "$SANDBOX" --base main --head candidate --title "render: knowledge-base template" \
+              --body "Rendered by ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}. Not meant to be merged."
+          fi
+          number=$(gh pr view candidate -R "$SANDBOX" --json number -q .number)
+          for kind in size dependencies gates suppressions description; do
+            gh api -X POST "repos/${SANDBOX}/issues/${number}/labels" -f "labels[]=approved:${kind}" >/dev/null
+          done
+          sleep 20
+          gh workflow run mutation.yml -R "$SANDBOX" --ref candidate
+      - name: Wait for the sandbox workflows
+        env:
+          GH_TOKEN: ${{ secrets.SANDBOX_TOKEN }}
+          SHA: ${{ steps.push.outputs.sha }}
+        run: |
+          sleep 60
+          while gh run list -R "$SANDBOX" --commit "$SHA" --json status -q '.[].status' | grep -qv completed; do
+            sleep 60
+          done
+          # Labels re-run some workflows: the latest run of each workflow counts.
+          runs=$(gh run list -R "$SANDBOX" --commit "$SHA" --json databaseId,name,event,conclusion,url \
+            -q 'group_by(.name) | map(max_by(.databaseId)) | .[] | "| \(.name) | \(.event) | \(.conclusion) | \(.url) |"')
+          { echo "## Sandbox ${SANDBOX} @ ${SHA::7}"; echo; echo "| Workflow | Event | Result | Run |"
+            echo "|---|---|---|---|"; echo "$runs"; } >> "$GITHUB_STEP_SUMMARY"
+          echo "$runs"
+          test -n "$runs" || { echo "no workflow ran in the sandbox"; exit 1; }
+          ! echo "$runs" | grep -Eq "\| (failure|cancelled|timed_out|startup_failure) \|"

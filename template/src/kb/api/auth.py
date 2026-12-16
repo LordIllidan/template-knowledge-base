@@ -50,7 +50,14 @@ class Authenticator:
         scopes = claims.get("scope", claims.get("scp", ""))
         scope_set = frozenset(scopes.split() if isinstance(scopes, str) else scopes)
         groups = claims.get(self._settings.auth_groups_claim, [])
-        return Principal(str(claims["sub"]), frozenset(str(g) for g in groups), scope_set)
+        tenant = "default"
+        if self._settings.multi_tenant:
+            tenant = str(claims.get(self._settings.auth_tenant_claim, "")).strip()
+            if not tenant:
+                raise HTTPException(
+                    status.HTTP_401_UNAUTHORIZED, "token has no tenant claim", {"WWW-Authenticate": "Bearer"}
+                )
+        return Principal(str(claims["sub"]), frozenset(str(g) for g in groups), scope_set, tenant)
 
 
 def current_principal(

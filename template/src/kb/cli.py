@@ -11,6 +11,7 @@ import yaml
 
 from kb.application.evaluation import parse_suite, parse_thresholds
 from kb.application.ontology_versions import OntologyStatus
+from kb.application.tenancy import ALL_TENANTS, tenant_scope
 from kb.bootstrap import Container, build, load_sources
 from kb.domain.ontology_versions import fingerprint
 from kb.infrastructure import telemetry
@@ -27,11 +28,21 @@ def configure_logging(settings: LoggingSettings) -> None:
         handler.setFormatter(JsonFormatter())
     else:
         handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
-    logging.basicConfig(level=settings.log_level.upper(), handlers=[handler], force=True)
+    logging.basicConfig(level=settings.log_level.upper(), handlers=[handler])
+
+
+def _check_isolation(container: Container) -> None:
+    """Multi-tenant processes refuse to start when row level security would not apply to them."""
+    if container.settings.multi_tenant and not container.database.isolates_tenants():
+        raise SystemExit(
+            "MULTI_TENANT=true but the database role bypasses row level security: set DATABASE_ROLE=kb_app "
+            "(docs/references/tenancy.md)"
+        )
 
 
 def _telemetry(container: Container) -> None:
     """Traces and metrics of long-running processes (serve, worker, mcp) when an OTLP endpoint is set."""
+    _check_isolation(container)
     settings = container.settings
     if telemetry.configure(settings.otel_service_name, settings.otel_exporter_otlp_endpoint):
         telemetry.register_metrics(container.usage, container.queue.stats)
@@ -92,7 +103,9 @@ def cmd_sync(args: argparse.Namespace) -> int:
     try:
         ids = args.source or [s.id for s in container.sources.sources if s.enabled]
         for source_id in ids:
-            print(container.ingestion.sync_source(container.sources.source(source_id)))
+            source = container.sources.source(source_id)
+            with tenant_scope(source.tenant):
+                print(container.ingestion.sync_source(source))
         container.worker.backfill()
         processed = 0
         while container.worker.run_once():
@@ -129,24 +142,29 @@ def cmd_eval(args: argparse.Namespace) -> int:
 def cmd_entities(args: argparse.Namespace) -> int:
     """Entity resolution from the command line (the curator API comes with the `kb.curate` scope)."""
     container = build(_settings())
-    by = f"cli:{args.by}"
     try:
-        if args.action == "find":
-            print(f"new candidates: {container.resolution.find_candidates()}")
-        elif args.action == "list":
-            for c in container.resolution.candidates(args.status, args.limit):
-                pair = f"{c.entity.name} ({c.entity.id}) -> {c.target.name} ({c.target.id})"
-                print(f"{c.id}\t{c.score:.2f}\t{c.reason}\t{pair}")
-        elif args.action == "merge":
-            print(container.resolution.merge_candidate(args.id, by))
-        else:
-            container.resolution.reject(args.id, by)
-            print(f"rejected {args.id}")
+        with tenant_scope(args.tenant):
+            return _entities(container, args)
     except (KeyError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     finally:
         container.close()
+
+
+def _entities(container: Container, args: argparse.Namespace) -> int:
+    by = f"cli:{args.by}"
+    if args.action == "find":
+        print(f"new candidates: {container.resolution.find_candidates()}")
+    elif args.action == "list":
+        for c in container.resolution.candidates(args.status, args.limit):
+            pair = f"{c.entity.name} ({c.entity.id}) -> {c.target.name} ({c.target.id})"
+            print(f"{c.id}	{c.score:.2f}	{c.reason}	{pair}")
+    elif args.action == "merge":
+        print(container.resolution.merge_candidate(args.id, by))
+    else:
+        container.resolution.reject(args.id, by)
+        print(f"rejected {args.id}")
     return 0
 
 
@@ -157,10 +175,11 @@ def changelog_problems(directory: Path, ontology_fingerprint: str) -> list[str]:
     text = changelog.read_text(encoding="utf-8") if changelog.exists() else ""
     if ontology_fingerprint in text:
         return []
-    return [
+    problem = (
         f"structure changed (fingerprint {ontology_fingerprint}): add an entry to {changelog.as_posix()} with "
         "the fingerprint, what changed and the migration (renames: owl:deprecated + dcterms:isReplacedBy)"
-    ]
+    )
+    return [problem]
 
 
 def cmd_ontology(args: argparse.Namespace) -> int:
@@ -181,10 +200,13 @@ def cmd_ontology(args: argparse.Namespace) -> int:
         return 1 if problems else 0
     container = build(_settings())
     try:
+        # The ontology is shared: its migration covers the facts of every tenant.
         if args.action == "diff":
-            return _print_status(container.ontology_versions.status())
+            with tenant_scope(ALL_TENANTS):
+                return _print_status(container.ontology_versions.status())
         if args.action == "migrate":
-            print(container.ontology_versions.migrate())
+            with tenant_scope(ALL_TENANTS):
+                print(container.ontology_versions.migrate())
             return 0
         entities, relations = container.store.facts()
     finally:
@@ -216,7 +238,9 @@ def _print_status(status: OntologyStatus) -> int:
 def cmd_communities(_: argparse.Namespace) -> int:
     container = build(_settings())
     try:
-        print(container.communities.refresh())
+        for tenant in container.sources.tenants:
+            with tenant_scope(tenant):
+                print(f"{tenant}: {container.communities.refresh()}")
     finally:
         container.close()
     return 0
@@ -287,6 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     entities.add_argument("--status", default="open", choices=["open", "rejected"])
     entities.add_argument("--limit", type=int, default=50)
     entities.add_argument("--by", default="operator", help="who decides (written to the merge log)")
+    entities.add_argument("--tenant", default="default")
     entities.set_defaults(run=cmd_entities)
     onto = commands.add_parser(
         "ontology",

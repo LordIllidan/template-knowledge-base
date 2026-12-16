@@ -98,27 +98,31 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
       po `pg_restore`)
 
 ### 3.4 Workflowy wygenerowanego repo w prawdziwym repo
-- [ ] Decyzja właściciela: repo-piaskownica (np. `template-knowledge-base-sandbox`) i token do pushu.
-- [ ] Job w `template.yml`: render -> push do piaskownicy -> uruchomienie `ci.yml`, `security.yml`,
+- [x] Decyzja właściciela: repo-piaskownica (np. `template-knowledge-base-sandbox`) i token do pushu.
+- [x] Job w `template.yml`: render -> push do piaskownicy -> uruchomienie `ci.yml`, `security.yml`,
       `mutation.yml`, `change-review.yml` -> wynik.
 
 ## Etap 4: rozszerzenia (P4)
 
 ### 4.1 Konektory i formaty
-- [ ] Confluence (REST v2: space, strony jako storage HTML, ograniczenia -> ACL).
-- [ ] S3 / MinIO (bucket + prefiks, ETag jako skrót zmian).
-- [ ] SharePoint / OneDrive (Microsoft Graph, client credentials, uprawnienia -> ACL).
-- [ ] Webhook `POST /api/sources/{id}/webhook` z HMAC (GitHub/GitLab push, Confluence) -> sync natychmiast.
-- [ ] OCR skanów: opcjonalny extra `ocr` (docling), parser rejestrowany tylko gdy zainstalowany.
+- [x] Confluence (REST v2: space, strony jako storage HTML; ACL ze `sources.yaml`, ograniczenia stron nie
+      są mapowane).
+- [x] S3 / MinIO (bucket + prefiks; zmiany wykrywa skrót treści jak w innych konektorach).
+- [x] SharePoint / OneDrive (Microsoft Graph, client credentials; ACL ze `sources.yaml`).
+- [x] Webhook `POST /api/sources/{id}/webhook` z HMAC (GitHub/GitLab push, Confluence) -> sync natychmiast.
+- [x] OCR skanów: docling-serve po HTTP (`OCR_URL`), bez ciężkich zależności w obrazie.
 
 ### 4.2 UI
-- [ ] Decyzja właściciela: remote `angular-mf` generowany osobno vs. przykładowy remote w tym szablonie.
-- [ ] Widoki: wyszukiwarka z cytatami, eksplorator grafu (sąsiedztwo, ścieżki), kolejka kuratora.
+- [x] Decyzja właściciela: remote w `angular-mf` (preset `remote_preset: knowledge-base`,
+      LordIllidan/template-angular-mf#2).
+- [x] Widoki: wyszukiwarka z cytatami, eksplorator grafu (sąsiedztwo, ścieżki), kolejka kuratora.
 
 ### 4.3 Multi-tenancy
-- [ ] `tenant_id` we wszystkich tabelach + Row Level Security (`SET app.tenant` per połączenie).
-- [ ] Tenant z claimu tokenu; AGE: właściwość `tenant` na wierzchołkach i krawędziach, filtr w zapytaniach.
-- [ ] Testy izolacji: żaden endpoint ani narzędzie MCP nie zwraca danych innego tenanta.
+- [x] `tenant_id` we wszystkich tabelach + Row Level Security (`app.tenant` per transakcja) i rola
+      `kb_app` (RLS nie działa dla superusera).
+- [x] Tenant z claimu tokenu; AGE współdzielony (relacje zawsze w obrębie tenanta, zapytania startują od
+      encji widocznych przez RLS).
+- [x] Testy izolacji: wyszukiwanie, encje, chunki, API i kolejka zadań nie widzą danych innego tenanta.
 
 ## Postęp
 
@@ -126,5 +130,5 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 |---|---|---|---|
 | 1 | `feat/roadmap-1-quality` | #3 | gotowe, CI |
 | 2 | `feat/roadmap-2-graph` | #4 | gotowe, CI |
-| 3 | `feat/roadmap-3-production` | — | — |
-| 4 | `feat/roadmap-4-extensions` | — | — |
+| 3 | `feat/roadmap-3-production` | #5 | gotowe (3.4: piaskownica + `sandbox.yml` w #6) |
+| 4 | `feat/roadmap-4-extensions` | #6 | gotowe (4.2: template-angular-mf#2) |

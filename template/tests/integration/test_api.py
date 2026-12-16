@@ -1,5 +1,7 @@
 """HTTP contract: authentication and scopes, ACL, problem details, OpenAPI contract file up to date."""
 
+import hashlib
+import hmac
 import json
 from collections.abc import Iterator
 from dataclasses import replace
@@ -7,10 +9,12 @@ from dataclasses import replace
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from kb.api.app import create_app
 from kb.api.auth import ADMIN, CURATE, READ, Authenticator
 from kb.application.guard import ApiGuard, Limits
+from kb.application.sources import parse_sources
 from kb.bootstrap import Container
 from kb.cli import main
 from kb.domain.model import ExtractedEntity, ExtractedRelation, Extraction, Principal, Rejection
@@ -164,3 +168,20 @@ def test_callers_are_rate_limited_per_group_and_audited(kb: Container) -> None:
     assert [e[0] for e in events] == ["answer", "search", "search"]
     assert events[0][3] == "Ile trwa gwarancja?"
     assert kb.store.prune(36500) == 0
+
+
+def test_signed_webhooks_queue_a_sync_of_their_source(kb: Container) -> None:
+    sources = parse_sources({"sources": [{"id": "handbook", "connector": "filesystem", "webhook": True}]})
+    settings = kb.settings.model_copy(update={"webhook_secret": SecretStr("hook-secret")})
+    body = b'{"ref": "refs/heads/main"}'
+    signature = "sha256=" + hmac.new(b"hook-secret", body, hashlib.sha256).hexdigest()
+
+    with TestClient(create_app(replace(kb, sources=sources, settings=settings), TokenTable())) as hooks:
+        accepted = hooks.post("/api/sources/handbook/webhook", content=body, headers={"X-Hub-Signature-256": signature})
+        forged = hooks.post("/api/sources/handbook/webhook", content=body, headers={"X-Hub-Signature-256": "sha256=0"})
+        gitlab = hooks.post("/api/sources/handbook/webhook", content=body, headers={"X-Gitlab-Token": "hook-secret"})
+        unknown = hooks.post("/api/sources/internal/webhook", content=body, headers={"X-Gitlab-Token": "hook-secret"})
+
+    assert (accepted.status_code, forged.status_code, gitlab.status_code, unknown.status_code) == (202, 401, 202, 404)
+    assert accepted.json()["source_id"] == "handbook"
+    assert kb.store.audit_events("webhook:handbook")[0][0] == "webhook"

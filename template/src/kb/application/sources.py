@@ -35,18 +35,27 @@ _CONNECTOR_OPTIONS: dict[str, tuple[set[str], set[str]]] = {
     "filesystem": ({"path", "glob"}, set()),
     "http": ({"urls"}, {"urls"}),
     "git": ({"url", "ref", "path", "glob"}, {"url"}),
+    "confluence": ({"url", "space"}, {"url", "space"}),
+    "s3": ({"bucket", "prefix", "glob", "endpoint", "region"}, {"bucket"}),
+    "sharepoint": ({"site", "drive", "path", "glob"}, {"site"}),
 }
+# Connectors that talk to remote systems with credentials: https only.
+_HTTPS_ONLY = {"git", "confluence"}
 
 
 class Source(_Strict):
     id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,62}$")
-    connector: Literal["filesystem", "http", "git"]
+    connector: Literal["filesystem", "http", "git", "confluence", "s3", "sharepoint"]
     options: dict[str, Any] = Field(default_factory=dict)
     schedule_minutes: int | None = Field(default=None, ge=1)
     chunking: Chunking = Chunking()
     extraction_profile: str = "default"
     acl: tuple[str, ...] = ()
     enabled: bool = True
+    # Tenant the source's documents and facts belong to (multi-tenant deployments).
+    tenant: str = Field(default="default", pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")
+    # Push instead of polling: POST /api/sources/<id>/webhook signed with WEBHOOK_SECRET queues a sync.
+    webhook: bool = False
     # Contextual chunks: a language model situates every chunk in its document before embedding (costs one
     # cached call per new chunk; offline a title-based context is used).
     contextualize: bool = False
@@ -63,14 +72,18 @@ class Source(_Strict):
         urls = [str(u) for u in self.options.get("urls", [])] + (
             [str(self.options["url"])] if "url" in self.options else []
         )
-        scheme = ("https://",) if self.connector == "git" else ("https://", "http://")
+        scheme = ("https://",) if self.connector in _HTTPS_ONLY else ("https://", "http://")
         if bad := [u for u in urls if not u.startswith(scheme)]:
             raise ValueError(f"source {self.id}: URLs must start with {' or '.join(scheme)}: {bad}")
         return self
 
 
+def _default_profiles() -> dict[str, ExtractionProfile]:
+    return {"default": ExtractionProfile()}
+
+
 class SourcesConfig(_Strict):
-    extraction_profiles: dict[str, ExtractionProfile] = Field(default_factory=lambda: {"default": ExtractionProfile()})
+    extraction_profiles: dict[str, ExtractionProfile] = Field(default_factory=_default_profiles)
     sources: tuple[Source, ...] = ()
 
     @model_validator(mode="after")
@@ -83,6 +96,11 @@ class SourcesConfig(_Strict):
             if source.extraction_profile not in self.extraction_profiles:
                 raise ValueError(f"source {source.id}: unknown extraction_profile {source.extraction_profile}")
         return self
+
+    @property
+    def tenants(self) -> list[str]:
+        """Tenants with at least one source, plus the default tenant."""
+        return sorted({"default", *(s.tenant for s in self.sources)})
 
     def source(self, source_id: str) -> Source:
         for source in self.sources:

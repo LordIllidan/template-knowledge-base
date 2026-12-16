@@ -81,18 +81,19 @@ class PostgresStore:
                 f"embedding space {space.name} holds {model}/{dimensions}, not {space.model}/{space.dimensions}: "
                 "use a new EMBEDDING_SPACE name for a new model"
             )
-        for table in ("chunk_embedding", "entity_embedding"):
-            connection.execute(
-                sql.SQL(
-                    "CREATE INDEX IF NOT EXISTS {index} ON {table} "
-                    "USING hnsw ((embedding::halfvec({dims})) halfvec_cosine_ops) WHERE space_id = {space}"
-                ).format(
-                    index=sql.Identifier(f"{table}_hnsw_{space_id}"),
-                    table=sql.Identifier(table),
-                    dims=sql.Literal(space.dimensions),
-                    space=sql.Literal(space_id),
+        with self._db.as_owner(connection):  # index DDL needs the table owner
+            for table in ("chunk_embedding", "entity_embedding"):
+                connection.execute(
+                    sql.SQL(
+                        "CREATE INDEX IF NOT EXISTS {index} ON {table} "
+                        "USING hnsw ((embedding::halfvec({dims})) halfvec_cosine_ops) WHERE space_id = {space}"
+                    ).format(
+                        index=sql.Identifier(f"{table}_hnsw_{space_id}"),
+                        table=sql.Identifier(table),
+                        dims=sql.Literal(space.dimensions),
+                        space=sql.Literal(space_id),
+                    )
                 )
-            )
         self._spaces[space.name] = space_id
         return space_id
 
@@ -116,7 +117,7 @@ class PostgresStore:
         with self._db.transaction() as connection:
             connection.execute(
                 "INSERT INTO source (id, connector) VALUES (%s, %s) "
-                "ON CONFLICT (id) DO UPDATE SET connector = EXCLUDED.connector",
+                "ON CONFLICT (tenant_id, id) DO UPDATE SET connector = EXCLUDED.connector",
                 (source_id, connector),
             )
 
@@ -132,7 +133,7 @@ class PostgresStore:
         with self._db.transaction() as connection:
             row = connection.execute(
                 "INSERT INTO document (source_id, uri, title, acl, metadata) VALUES (%s, %s, %s, %s, %s) "
-                "ON CONFLICT (source_id, uri) DO UPDATE SET title = EXCLUDED.title, acl = EXCLUDED.acl, "
+                "ON CONFLICT (tenant_id, source_id, uri) DO UPDATE SET title = EXCLUDED.title, acl = EXCLUDED.acl, "
                 "metadata = EXCLUDED.metadata, deleted_at = NULL, updated_at = now(), version = document.version + 1 "
                 "RETURNING id",
                 (source_id, document.uri, document.title, list(document.acl), json.dumps(dict(document.metadata))),
@@ -256,7 +257,7 @@ class PostgresStore:
                 return int(alias[0]), False
             row = connection.execute(
                 "INSERT INTO entity (class_iri, name, normalized, concept_iri) VALUES (%s, %s, %s, %s) "
-                "ON CONFLICT (class_iri, normalized) DO NOTHING RETURNING id",
+                "ON CONFLICT (tenant_id, class_iri, normalized) DO NOTHING RETURNING id",
                 (class_iri, name, normalized, concept_iri),
             ).fetchone()
             if row:
@@ -566,7 +567,7 @@ class PostgresStore:
     ) -> MergeOutcome:
         with self._db.transaction() as connection:
             rows = connection.execute(
-                "SELECT id, name, normalized, class_iri, concept_iri FROM entity "
+                "SELECT id, name, normalized, class_iri, concept_iri, tenant_id FROM entity "
                 "WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
                 ([entity_id, target_id],),
             ).fetchall()
@@ -574,6 +575,8 @@ class PostgresStore:
             if entity_id not in found or target_id not in found:
                 raise KeyError(f"unknown entity {entity_id if entity_id not in found else target_id}")
             merged, target = found[entity_id], found[target_id]
+            if merged[5] != target[5]:
+                raise ValueError("entities of different tenants cannot be merged")
             if merged[3] != target[3] and not across_classes:
                 raise ValueError(f"entities of different classes cannot be merged: {merged[3]} / {target[3]}")
             if merged[4] and target[4] and merged[4] != target[4]:
@@ -595,8 +598,8 @@ class PostgresStore:
                 if subject == obj or existing:
                     if existing:
                         connection.execute(
-                            "INSERT INTO evidence (chunk_id, extractor, relation_id) "
-                            "SELECT chunk_id, extractor, %s FROM evidence WHERE relation_id = %s "
+                            "INSERT INTO evidence (chunk_id, extractor, relation_id, tenant_id) "
+                            "SELECT chunk_id, extractor, %s, tenant_id FROM evidence WHERE relation_id = %s "
                             "ON CONFLICT DO NOTHING",
                             (int(existing[0]), relation_id),
                         )
@@ -609,23 +612,35 @@ class PostgresStore:
                     )
                     moved.append(int(relation_id))
             connection.execute(
-                "INSERT INTO evidence (chunk_id, extractor, entity_id) "
-                "SELECT chunk_id, extractor, %s FROM evidence WHERE entity_id = %s ON CONFLICT DO NOTHING",
+                "INSERT INTO evidence (chunk_id, extractor, entity_id, tenant_id) "
+                "SELECT chunk_id, extractor, %s, tenant_id FROM evidence WHERE entity_id = %s ON CONFLICT DO NOTHING",
                 (target_id, entity_id),
             )
             connection.execute("UPDATE entity_alias SET entity_id = %s WHERE entity_id = %s", (target_id, entity_id))
             connection.execute("DELETE FROM entity WHERE id = %s", (entity_id,))
             connection.execute(
-                "INSERT INTO entity_alias (entity_id, class_iri, name, normalized) VALUES (%s, %s, %s, %s) "
-                "ON CONFLICT (class_iri, normalized) DO UPDATE SET entity_id = EXCLUDED.entity_id",
-                (target_id, target[3], merged[1], merged[2]),
+                "INSERT INTO entity_alias (entity_id, class_iri, name, normalized, tenant_id) "
+                "VALUES (%s, %s, %s, %s, %s) "
+                "ON CONFLICT (tenant_id, class_iri, normalized) DO UPDATE SET entity_id = EXCLUDED.entity_id",
+                (target_id, target[3], merged[1], merged[2], target[5]),
             )
             if merged[4] and not target[4]:
                 connection.execute("UPDATE entity SET concept_iri = %s WHERE id = %s", (merged[4], target_id))
             connection.execute(
                 "INSERT INTO entity_merge_log (merged_id, merged_name, target_id, target_name, class_iri, "
-                "moved_relations, collapsed_relations, decided_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                (entity_id, merged[1], target_id, target[1], target[3], len(moved), len(removed), decided_by),
+                "moved_relations, collapsed_relations, decided_by, tenant_id) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    entity_id,
+                    merged[1],
+                    target_id,
+                    target[1],
+                    target[3],
+                    len(moved),
+                    len(removed),
+                    decided_by,
+                    target[5],
+                ),
             )
         return MergeOutcome(tuple(moved), tuple(removed))
 
@@ -700,12 +715,13 @@ class PostgresStore:
         with self._db.transaction() as connection:
             collisions = connection.execute(
                 "SELECT a.id, b.id FROM entity a JOIN entity b ON b.class_iri = %s AND b.normalized = a.normalized "
-                "WHERE a.class_iri = %s",
+                "AND b.tenant_id = a.tenant_id WHERE a.class_iri = %s",
                 (new, old),
             ).fetchall()
             connection.execute(
                 "UPDATE entity a SET class_iri = %s WHERE a.class_iri = %s AND NOT EXISTS "
-                "(SELECT 1 FROM entity b WHERE b.class_iri = %s AND b.normalized = a.normalized)",
+                "(SELECT 1 FROM entity b WHERE b.class_iri = %s AND b.normalized = a.normalized "
+                "AND b.tenant_id = a.tenant_id)",
                 (new, old, new),
             )
             connection.execute("UPDATE entity_alias SET class_iri = %s WHERE class_iri = %s", (new, old))
@@ -715,13 +731,15 @@ class PostgresStore:
         with self._db.transaction() as connection:
             duplicates = connection.execute(
                 "SELECT a.id, b.id FROM relation a JOIN relation b ON b.relation_iri = %s "
-                "AND b.subject_id = a.subject_id AND b.object_id = a.object_id WHERE a.relation_iri = %s",
+                "AND b.tenant_id = a.tenant_id AND b.subject_id = a.subject_id AND b.object_id = a.object_id "
+                "WHERE a.relation_iri = %s",
                 (new, old),
             ).fetchall()
             for old_id, existing_id in duplicates:
                 connection.execute(
-                    "INSERT INTO evidence (chunk_id, extractor, relation_id) "
-                    "SELECT chunk_id, extractor, %s FROM evidence WHERE relation_id = %s ON CONFLICT DO NOTHING",
+                    "INSERT INTO evidence (chunk_id, extractor, relation_id, tenant_id) "
+                    "SELECT chunk_id, extractor, %s, tenant_id FROM evidence WHERE relation_id = %s "
+                    "ON CONFLICT DO NOTHING",
                     (existing_id, old_id),
                 )
                 connection.execute("DELETE FROM relation WHERE id = %s", (old_id,))
@@ -767,8 +785,12 @@ class PostgresStore:
                     rejected.append((int(chunk_id), f"entity {name!r}", reason, json.dumps(extraction_json(fact))))
             with connection.cursor() as cursor:
                 cursor.executemany(
-                    "INSERT INTO rejected_fact (chunk_id, extractor, item, reason, fact) VALUES (%s, %s, %s, %s, %s)",
-                    [(chunk_id, "ontology-migrate", item, why, fact) for chunk_id, item, why, fact in rejected],
+                    "INSERT INTO rejected_fact (chunk_id, extractor, item, reason, fact, tenant_id) "
+                    "SELECT %s, %s, %s, %s, %s, tenant_id FROM chunk WHERE id = %s",
+                    [
+                        (chunk_id, "ontology-migrate", item, why, fact, chunk_id)
+                        for chunk_id, item, why, fact in rejected
+                    ],
                 )
             chunks = {chunk_id for chunk_id, *_ in rejected}
             connection.execute("DELETE FROM relation WHERE id = ANY(%s)", ([int(r[0]) for r in relations],))
@@ -799,7 +821,7 @@ class PostgresStore:
         with self._db.transaction() as connection:
             connection.execute(
                 "INSERT INTO community (level, key, title, summary, entity_ids, relation_ids, proofs) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (level, key) DO NOTHING",
+                "VALUES (%s, %s, %s, %s, %s, %s, %s) ON CONFLICT (tenant_id, level, key) DO NOTHING",
                 (
                     community.level,
                     community.key,

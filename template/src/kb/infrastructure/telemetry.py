@@ -118,7 +118,7 @@ class JsonFormatter(logging.Formatter):
             "message": record.getMessage(),
         }
         context = trace.get_current_span().get_span_context()
-        if context.is_valid:
+        if context.is_valid:  # nosemgrep: is-function-without-parentheses -- a property, not a method
             entry["trace_id"] = format(context.trace_id, "032x")
             entry["span_id"] = format(context.span_id, "016x")
         if record.exc_info:

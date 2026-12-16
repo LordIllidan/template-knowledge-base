@@ -12,6 +12,7 @@ class Principal:
     subject: str
     groups: frozenset[str] = frozenset()
     scopes: frozenset[str] = frozenset()
+    tenant: str = "default"
 
     def can_see(self, acl: tuple[str, ...]) -> bool:
         return not acl or bool(self.groups.intersection(acl))

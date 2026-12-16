@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from mcp.server import MCPServer
 
+from kb.application.tenancy import set_tenant
 from kb.bootstrap import Container
 from kb.domain.model import Principal, SearchHit, Subgraph
 from kb.domain.ontology import local_name
@@ -47,7 +48,9 @@ def create_server(container: Container) -> MCPServer:
         instructions="Search the organization's knowledge base and its knowledge graph; cite the returned sources.",
     )
     groups = frozenset(g.strip() for g in os.environ.get("MCP_GROUPS", "").split(",") if g.strip())
-    principal = Principal("mcp", groups, frozenset({"kb.read"}))
+    # MCP_TENANT: the tenant this server reads (stdio: one user, one tenant).
+    principal = Principal("mcp", groups, frozenset({"kb.read"}), os.environ.get("MCP_TENANT", "default"))
+    set_tenant(principal.tenant)  # one process, one tenant: tools run in this context
 
     @server.tool()
     def search(query: str, k: int = 8) -> list[dict[str, Any]]:

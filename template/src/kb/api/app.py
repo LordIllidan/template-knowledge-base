@@ -7,12 +7,15 @@ from datetime import date
 from typing import Annotated, Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from kb.api import schemas
 from kb.api.auth import ADMIN, CURATE, READ, Authenticator, require
 from kb.application.curation import CurationConflictError
 from kb.application.guard import RateLimited
+from kb.application.tenancy import set_tenant
+from kb.application.webhooks import verify_webhook
 from kb.application.worker import SYNC_SOURCE
 from kb.bootstrap import Container
 from kb.domain.model import Principal
@@ -68,8 +71,10 @@ def create_app(container: Container, authenticator: Authenticator | None = None)
     def limited(scope: str, group: str) -> Any:
         """Scope check, then the caller's rate limit for the endpoint group (429 with Retry-After)."""
 
-        def admit(principal: Annotated[Principal, require(scope)]) -> Principal:
-            container.guard.admit(principal.subject, group)
+        async def admit(principal: Annotated[Principal, require(scope)]) -> Principal:
+            # Set in the request's context, so the (threadpool) endpoint and every query run in this tenant.
+            set_tenant(principal.tenant)
+            await run_in_threadpool(container.guard.admit, f"{principal.tenant}/{principal.subject}", group)
             return principal
 
         return Depends(admit)
@@ -137,6 +142,7 @@ def create_app(container: Container, authenticator: Authenticator | None = None)
         container.queue.enqueue(SYNC_SOURCE, {"source_id": source_id}, dedupe_key=source_id)
         return schemas.SyncAccepted(source_id=source_id)
 
+    _webhook_route(app, container, audit)
     _curation_routes(app, container, Annotated[Principal, limited(CURATE, "write")], audit)
     return app
 
@@ -189,3 +195,23 @@ def _curation_routes(app: FastAPI, container: Container, curator: Any, audit: Au
     def reject_merge(candidate_id: int, principal: curator) -> None:
         audit(principal.subject, "reject_merge", str(candidate_id))
         container.curation.reject_merge(candidate_id, principal.subject)
+
+
+def _webhook_route(app: FastAPI, container: Container, audit: Audit) -> None:
+    @app.post("/api/sources/{source_id}/webhook", tags=["sources"], status_code=status.HTTP_202_ACCEPTED)
+    async def webhook(source_id: str, request: Request) -> schemas.SyncAccepted:
+        """Push from the source system (GitHub, GitLab, Confluence): a signed request queues a sync. Only for
+        sources with `webhook: true`; authenticated by the signature (WEBHOOK_SECRET), not a bearer token."""
+        source = next((s for s in container.sources.sources if s.id == source_id and s.webhook), None)
+        if source is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"no webhook for source {source_id}")
+        set_tenant(source.tenant)
+        body = await request.body()
+        secret = container.settings.webhook_secret.get_secret_value()
+        if not verify_webhook(secret, body, {k.lower(): v for k, v in request.headers.items()}):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "invalid webhook signature")
+        caller = f"webhook:{source_id}"
+        await run_in_threadpool(container.guard.admit, caller, "write")
+        await run_in_threadpool(audit, caller, "webhook", source_id)
+        await run_in_threadpool(container.queue.enqueue, SYNC_SOURCE, {"source_id": source_id}, source_id)
+        return schemas.SyncAccepted(source_id=source_id)

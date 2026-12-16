@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from kb.application.ports import CommunityDetector, CommunityStore, CommunitySummarizer, KnowledgeStore, SearchIndex
-from kb.domain.model import Community, Principal
+from kb.domain.model import Community, Principal, RelationView
 from kb.domain.ontology import Ontology
 from kb.domain.text import search_terms
 
@@ -68,11 +68,7 @@ class CommunityService:
                     kept += 1
                     continue
                 names = {e.id: e.name for e in self._knowledge.entities(sorted(members))}
-                facts = [
-                    f"{names.get(r.subject_id, r.subject_id)} — {self._ontology.label(r.relation_iri)} — "
-                    f"{names.get(r.object_id, r.object_id)}"
-                    for r in inside[:MAX_FACTS]
-                ]
+                facts = [self._fact(names, r) for r in inside[:MAX_FACTS]]
                 title, summary = self._summarizer.summarize(facts)
                 proofs = tuple(evidence.get(r.id, ()) for r in inside)
                 community = Community(
@@ -84,6 +80,11 @@ class CommunityService:
         report = CommunityReport(total, summarized, kept)
         log.info("communities: %s", report)
         return report
+
+    def _fact(self, names: dict[int, str], relation: RelationView) -> str:
+        subject = names.get(relation.subject_id, str(relation.subject_id))
+        obj = names.get(relation.object_id, str(relation.object_id))
+        return f"{subject} — {self._ontology.label(relation.relation_iri)} — {obj}"
 
     def visible(self, principal: Principal, level: int = COARSE) -> list[Community]:
         communities = self._store.communities(level) or self._store.communities(FINE)

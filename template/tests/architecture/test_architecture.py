@@ -5,7 +5,9 @@ the rule with a human (and the document)."""
 import ast
 import sys
 
-from tests.architecture.support import SRC, Module, modules, top, under
+import yaml
+
+from tests.architecture.support import ROOT, SRC, Module, modules, top, under
 
 STDLIB = set(sys.stdlib_module_names)
 ALL = modules(SRC)
@@ -52,6 +54,8 @@ def test_infrastructure_does_not_depend_on_delivery() -> None:
         "dulwich",
         "networkx",
         "opentelemetry",
+        "boto3",
+        "mypy_boto3_s3",
     }
     assert violations("kb.infrastructure", allowed, ("kb.domain", "kb.application", "kb.infrastructure")) == []
 
@@ -60,7 +64,7 @@ def test_api_uses_use_cases_not_adapters() -> None:
     allowed = {"fastapi", "pydantic", "jwt"}
     kb = ("kb.domain", "kb.application", "kb.api", "kb.bootstrap", "kb.infrastructure.settings")
     assert violations("kb.api", allowed, kb) == []
-    assert violations("kb.mcp_server", {"mcp"}, ("kb.domain", "kb.bootstrap")) == []
+    assert violations("kb.mcp_server", {"mcp"}, ("kb.domain", "kb.bootstrap", "kb.application.tenancy")) == []
 
 
 def test_each_external_system_has_one_adapter() -> None:
@@ -75,7 +79,14 @@ def test_each_external_system_has_one_adapter() -> None:
         "dulwich": {"kb.infrastructure.connectors"},
         "networkx": {"kb.infrastructure.communities"},
         "opentelemetry": {"kb.infrastructure.telemetry"},
-        "httpx": {"kb.infrastructure.connectors", "kb.infrastructure.embedders", "kb.infrastructure.rerankers"},
+        "httpx": {
+            "kb.infrastructure.connectors",
+            "kb.infrastructure.cloud_connectors",
+            "kb.infrastructure.embedders",
+            "kb.infrastructure.rerankers",
+            "kb.infrastructure.parsers",
+        },
+        "boto3": {"kb.infrastructure.cloud_connectors"},
         "psycopg": {
             "kb.infrastructure.db",
             "kb.infrastructure.postgres",
@@ -123,4 +134,17 @@ def test_environment_is_read_only_through_settings() -> None:
         for node in ast.walk(m.tree)
         if isinstance(node, ast.Attribute) and node.attr in {"environ", "getenv"}
     ]
+    assert problems == []
+
+
+def test_project_sast_rules_parse() -> None:
+    """The Opengrep rules (security.yml) are YAML a scanner accepts: a broken file fails the scan of every PR."""
+    problems = []
+    for file in sorted((ROOT / ".opengrep").glob("*.yml")):
+        rules = yaml.safe_load(file.read_text(encoding="utf-8")).get("rules", [])
+        problems += [
+            f"{file.name}: rule without id/message/languages"
+            for r in rules
+            if not {"id", "message", "languages"} <= set(r)
+        ]
     assert problems == []

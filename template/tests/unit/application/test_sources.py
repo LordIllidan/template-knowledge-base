@@ -25,6 +25,14 @@ def test_sources_parse_with_defaults() -> None:
         {"sources": [{"id": "a", "connector": "git"}]},
         {"sources": [{"id": "a", "connector": "git", "options": {"url": "http://git.example/r.git"}}]},
         {"sources": [{"id": "a", "connector": "git", "options": {"url": "file:///srv/repo"}}]},
+        {
+            "sources": [
+                {"id": "a", "connector": "confluence", "options": {"url": "http://x.atlassian.net/wiki", "space": "K"}}
+            ]
+        },
+        {"sources": [{"id": "a", "connector": "confluence", "options": {"url": "https://x.atlassian.net/wiki"}}]},
+        {"sources": [{"id": "a", "connector": "s3", "options": {"prefix": "docs/"}}]},
+        {"sources": [{"id": "a", "connector": "sharepoint", "options": {"site": "x", "bucket": "y"}}]},
     ],
 )
 def test_invalid_configuration_is_rejected(data: dict[str, object]) -> None:
@@ -36,7 +44,14 @@ def test_connector_options_are_accepted_when_complete() -> None:
     config = parse_sources(
         {
             "sources": [
-                {"id": "web", "connector": "http", "options": {"urls": ["https://example.org/a"]}},
+                {"id": "web", "connector": "http", "options": {"urls": ["https://example.org/a"]}, "webhook": True},
+                {
+                    "id": "wiki",
+                    "connector": "confluence",
+                    "options": {"url": "https://x.atlassian.net/wiki", "space": "K"},
+                },
+                {"id": "files", "connector": "s3", "options": {"bucket": "b", "endpoint": "http://minio:9000"}},
+                {"id": "sp", "connector": "sharepoint", "options": {"site": "contoso.sharepoint.com:/sites/hr"}},
                 {
                     "id": "repo",
                     "connector": "git",
@@ -47,7 +62,8 @@ def test_connector_options_are_accepted_when_complete() -> None:
     )
 
     assert config.source("repo").options["ref"] == "v1"
-    assert config.source("web").connector == "http"
+    assert config.source("web").webhook
+    assert [s.connector for s in config.sources] == ["http", "confluence", "s3", "sharepoint", "git"]
 
 
 def test_unknown_source_is_an_error() -> None:

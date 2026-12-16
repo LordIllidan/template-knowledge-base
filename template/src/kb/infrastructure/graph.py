@@ -10,6 +10,7 @@ from typing import Any
 from psycopg import Connection, sql
 from psycopg.rows import TupleRow
 
+from kb.application.tenancy import ALL_TENANTS, tenant_scope
 from kb.domain.model import RelationView
 from kb.infrastructure.db import GRAPH, Database
 from kb.infrastructure.postgres import PostgresStore
@@ -132,7 +133,11 @@ class AgeGraphIndex:
         return [[int(k) for k in _agtype(row[0])] for row in rows]
 
     def rebuild(self) -> int:
-        """Recreate the projection from the tables (after a restore or if the graph drifted)."""
+        """Recreate the projection from the tables of every tenant (after a restore or if the graph drifted)."""
+        with tenant_scope(ALL_TENANTS):
+            return self._rebuild()
+
+    def _rebuild(self) -> int:
         with self._db.transaction() as connection:
             _repair_restored_catalog(connection)
             self._cypher(connection, "MATCH (e:Entity) DETACH DELETE e RETURN count(*)", {})
