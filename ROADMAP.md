@@ -98,8 +98,8 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
       po `pg_restore`)
 
 ### 3.4 Workflowy wygenerowanego repo w prawdziwym repo
-- [ ] Decyzja właściciela: repo-piaskownica (np. `template-knowledge-base-sandbox`) i token do pushu.
-- [ ] Job w `template.yml`: render -> push do piaskownicy -> uruchomienie `ci.yml`, `security.yml`,
+- [x] Decyzja właściciela: repo-piaskownica (np. `template-knowledge-base-sandbox`) i token do pushu.
+- [x] Job w `template.yml`: render -> push do piaskownicy -> uruchomienie `ci.yml`, `security.yml`,
       `mutation.yml`, `change-review.yml` -> wynik.
 
 ## Etap 4: rozszerzenia (P4)
@@ -113,8 +113,9 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 - [x] OCR skanów: docling-serve po HTTP (`OCR_URL`), bez ciężkich zależności w obrazie.
 
 ### 4.2 UI
-- [ ] Decyzja właściciela: remote `angular-mf` generowany osobno vs. przykładowy remote w tym szablonie.
-- [ ] Widoki: wyszukiwarka z cytatami, eksplorator grafu (sąsiedztwo, ścieżki), kolejka kuratora.
+- [x] Decyzja właściciela: remote w `angular-mf` (preset `remote_preset: knowledge-base`,
+      LordIllidan/template-angular-mf#2).
+- [x] Widoki: wyszukiwarka z cytatami, eksplorator grafu (sąsiedztwo, ścieżki), kolejka kuratora.
 
 ### 4.3 Multi-tenancy
 - [x] `tenant_id` we wszystkich tabelach + Row Level Security (`app.tenant` per transakcja) i rola
@@ -129,5 +130,5 @@ Domyślne wybory (do zmiany przez właściciela przed startem etapu) oznaczone *
 |---|---|---|---|
 | 1 | `feat/roadmap-1-quality` | #3 | gotowe, CI |
 | 2 | `feat/roadmap-2-graph` | #4 | gotowe, CI |
-| 3 | `feat/roadmap-3-production` | #5 | gotowe poza 3.4 (decyzja) |
-| 4 | `feat/roadmap-4-extensions` | #6 | gotowe poza 4.2 (decyzja) |
+| 3 | `feat/roadmap-3-production` | #5 | gotowe (3.4: piaskownica + `sandbox.yml` w #6) |
+| 4 | `feat/roadmap-4-extensions` | #6 | gotowe (4.2: template-angular-mf#2) |
