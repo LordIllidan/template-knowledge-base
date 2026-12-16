@@ -84,8 +84,9 @@ jobs:
           while gh run list -R "$SANDBOX" --commit "$SHA" --json status -q '.[].status' | grep -qv completed; do
             sleep 60
           done
-          runs=$(gh run list -R "$SANDBOX" --commit "$SHA" --json name,event,conclusion,url \
-            -q '.[] | "| \(.name) | \(.event) | \(.conclusion) | \(.url) |"')
+          # Labels re-run some workflows: the latest run of each workflow counts.
+          runs=$(gh run list -R "$SANDBOX" --commit "$SHA" --json databaseId,name,event,conclusion,url \
+            -q 'group_by(.name) | map(max_by(.databaseId)) | .[] | "| \(.name) | \(.event) | \(.conclusion) | \(.url) |"')
           { echo "## Sandbox ${SANDBOX} @ ${SHA::7}"; echo; echo "| Workflow | Event | Result | Run |"
             echo "|---|---|---|---|"; echo "$runs"; } >> "$GITHUB_STEP_SUMMARY"
           echo "$runs"
