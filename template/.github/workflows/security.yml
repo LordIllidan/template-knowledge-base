@@ -140,7 +140,12 @@ jobs:
           chmod +x opengrep
       - name: Scan
         run: |
+          # Excluded community rules, false positives here: FastAPI registers routes and handlers through
+          # decorators on inner functions (useless-inner-function); SQL is psycopg `sql.SQL` composition, and
+          # tests/architecture forbids building SQL from f-strings (sqlalchemy-execute-raw-query).
           ./opengrep scan --error --sarif-output=opengrep.sarif \
+            --exclude-rule opengrep-rules.python.lang.maintainability.useless-inner-function \
+            --exclude-rule opengrep-rules.python.sqlalchemy.security.sqlalchemy-execute-raw-query \
             --config .opengrep-rules/python \
             --config .opengrep-rules/generic/secrets \
             --config .opengrep \

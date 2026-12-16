@@ -175,10 +175,11 @@ def changelog_problems(directory: Path, ontology_fingerprint: str) -> list[str]:
     text = changelog.read_text(encoding="utf-8") if changelog.exists() else ""
     if ontology_fingerprint in text:
         return []
-    return [
+    problem = (
         f"structure changed (fingerprint {ontology_fingerprint}): add an entry to {changelog.as_posix()} with "
         "the fingerprint, what changed and the migration (renames: owl:deprecated + dcterms:isReplacedBy)"
-    ]
+    )
+    return [problem]
 
 
 def cmd_ontology(args: argparse.Namespace) -> int:

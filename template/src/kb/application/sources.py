@@ -78,8 +78,12 @@ class Source(_Strict):
         return self
 
 
+def _default_profiles() -> dict[str, ExtractionProfile]:
+    return {"default": ExtractionProfile()}
+
+
 class SourcesConfig(_Strict):
-    extraction_profiles: dict[str, ExtractionProfile] = Field(default_factory=lambda: {"default": ExtractionProfile()})
+    extraction_profiles: dict[str, ExtractionProfile] = Field(default_factory=_default_profiles)
     sources: tuple[Source, ...] = ()
 
     @model_validator(mode="after")

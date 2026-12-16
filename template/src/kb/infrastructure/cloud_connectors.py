@@ -55,15 +55,17 @@ class ConfluenceConnector:
         return result
 
 
+def _s3_client(endpoint: str, region: str) -> Any:
+    return boto3.client("s3", endpoint_url=endpoint or None, region_name=region or None)
+
+
 class S3Connector:
     """Objects under `prefix` of `bucket` matching `glob` (default **/*), supported formats only. `endpoint`
     for MinIO and other S3-compatible stores; credentials from the standard AWS chain (AWS_ACCESS_KEY_ID /
     AWS_SECRET_ACCESS_KEY, a role, a profile). The URI is the key relative to the prefix."""
 
     def __init__(self, client_factory: Any = None) -> None:
-        self._client_factory = client_factory or (
-            lambda endpoint, region: boto3.client("s3", endpoint_url=endpoint or None, region_name=region or None)
-        )
+        self._client_factory = client_factory or _s3_client
 
     def fetch(self, options: Mapping[str, Any]) -> Iterator[RawDocument]:
         client: S3Client = self._client_factory(str(options.get("endpoint", "")), str(options.get("region", "")))
